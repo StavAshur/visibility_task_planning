@@ -65,6 +65,11 @@ public:
     /// parameter.
     bool use_visibility_structure_ = true;
 
+    /// See setWeightedDistance(). Default true: the weighting is what the kNN
+    /// metric has always applied, so true is the setting that keeps the
+    /// roadmap's own notion of "near" intact.
+    bool weighted_distance_ = true;
+
     /// Selects which visibility structure backs sampleVisibilityRegion(): the VIR
     /// roadmap when true, the VI-tree otherwise. The VI-tree is the default; the
     /// roadmap is the VIR baseline. The context owns both, so the choice lives with
@@ -308,6 +313,26 @@ public:
     }
 
     void setUseVisibilityStructure(bool enable) { use_visibility_structure_ = enable; }
+
+    /**
+     * @brief THE single source for whether configuration distance is weighted.
+     *
+     * Two things measure distance between configurations and they must not
+     * disagree: ValidityChecker::distance(), which is every roadmap edge weight
+     * and therefore every tour cost, and the kNN metric in NearestNeighbor.h,
+     * which decides what gets connected in the first place. Before 2026-09-22
+     * only the second was weighted. The context holds the value, forwards it to
+     * the checker it owns, and VisibilityPlannerBase::attachScene() reads it
+     * back with getWeightedDistance() for the index it owns.
+     *
+     * Changing it invalidates any roadmap already built under the other
+     * setting, and makes tour costs incomparable across the change.
+     */
+    void setWeightedDistance(bool enable) {
+        weighted_distance_ = enable;
+        if (validity_checker_) validity_checker_->setWeightedDistance(enable);
+    }
+    bool getWeightedDistance() const { return weighted_distance_; }
 
     /**
      * @brief The robot's current joint values for the planning group.

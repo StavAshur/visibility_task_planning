@@ -32,7 +32,7 @@
        query per method, each capped at planner/time_cap seconds. -->
   <arg name="num_trials" default="20"/>
   <arg name="targets_per_trial" default="5"/>
-  <arg name="rng_seed" default="45878752"/>
+  <arg name="rng_seed" default="875476578"/>
   <arg name="results_prefix"
        default="$(find visual_based_planning)/vistsp_experiments"/>
   <arg name="sampling_regions_file"

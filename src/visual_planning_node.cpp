@@ -60,6 +60,8 @@ private:
     bool vistsp_use_farthest_;
     bool vistsp_use_cheapest_;
     bool vistsp_use_two_opt_;
+    /// Print the GTSP construction trace. Diagnostic, off unless asked for.
+    bool vistsp_trace_;
     int  vistsp_coverage_;
     /// Radius in metres the base is confined to, measured from the start
     /// configuration. <= 0 means UNCONSTRAINED, which runs the same pipeline
@@ -88,6 +90,7 @@ public:
         vistsp_use_farthest_ = true;
         vistsp_use_cheapest_ = true;
         vistsp_use_two_opt_ = true;
+        vistsp_trace_ = false;
         vistsp_coverage_ = 1;
         vistsp_base_locality_radius_ = 0.0;
 
@@ -208,6 +211,19 @@ public:
         pnh_.param("planner/use_visibility_roadmap", use_visibility_roadmap_, false);
         ctx_->setUseVisibilityRoadmap(use_visibility_roadmap_);
 
+        // Per-joint distance weighting (common/JointMetric.h). Read ONCE here and
+        // not in updatePlannerParams(): it decides every roadmap edge weight, so
+        // flipping it mid-session would leave a roadmap whose edges were measured
+        // two different ways. Restart the node (or relaunch) to change it.
+        bool weighted_distance;
+        pnh_.param("planner/weighted_distance", weighted_distance, true);
+        ctx_->setWeightedDistance(weighted_distance);
+        ROS_INFO("Configuration distance is %s (planner/weighted_distance).",
+                 weighted_distance ? "WEIGHTED per common/JointMetric.h -- early "
+                                     "joints count for more, so base motion "
+                                     "outweighs wrist motion"
+                                   : "UNWEIGHTED -- plain joint-space Euclidean");
+
         visual_planner::VisibilityIntegrityParams vi_params; // Initialized with defaults from Types.h
         pnh_.param("planner/visibility_integrity_params/num_samples", vi_params.num_samples, vi_params.num_samples);
         pnh_.param("planner/visibility_integrity_params/vi_threshold", vi_params.vi_threshold, vi_params.vi_threshold);
@@ -233,6 +249,7 @@ public:
         pnh_.param("planner/vistsp/use_farthest_insertion", vistsp_use_farthest_, true);
         pnh_.param("planner/vistsp/use_cheapest_insertion", vistsp_use_cheapest_, true);
         pnh_.param("planner/vistsp/use_two_opt",            vistsp_use_two_opt_,  true);
+        pnh_.param("planner/vistsp/trace",                  vistsp_trace_,        false);
         pnh_.param("planner/vistsp/coverage",               vistsp_coverage_,     1);
         pnh_.param("planner/vistsp/base_locality_radius",
                    vistsp_base_locality_radius_, 0.0);
@@ -273,15 +290,32 @@ public:
         return true;
     }
 
-    // Helper to reload parameters and detect changes
+    /**
+     * @brief Re-reads the live planner parameters and records what changed.
+     *
+     * THE HANDLE IS pnh_, AND THAT IS THE WHOLE POINT (fixed 2026-09-22).
+     * planner_config.yaml is loaded by the launch file INSIDE the node's tag,
+     * so every key below lives under the private namespace
+     * (/visual_planning_node/planner/...). This function used to read them from
+     * nh_ as "/planner/...", which does not exist: getParam() failed every time,
+     * each value fell back to a literal written here, and that literal then
+     * OVERWROTE the YAML on the first request. Three of the five literals
+     * happened to equal the YAML, which is why only two were ever noticed --
+     * use_visibility_integrity (forced TRUE, rebuilding the VI-tree the config
+     * had switched off) and planner/mode (forced "", so a request that named no
+     * planner was refused).
+     *
+     * EACH DEFAULT IS THE CURRENT VALUE, not a literal. This is a RE-read: if a
+     * key is absent, the honest conclusion is "nothing changed", never "revert
+     * to whatever was hardcoded here". That is also what keeps this function
+     * from being a second source of truth alongside loadStaticConfig().
+     */
     void updatePlannerParams() {
         bool changed_this_cycle = false;
 
-        // 1. FOV snapping (Global)
-        bool new_snap_insert = true;
-        if (!nh_.getParam("/planner/snap_fov_on_insert", new_snap_insert)) {
-            new_snap_insert = true;
-        }
+        // 1. FOV snapping
+        bool new_snap_insert = snap_fov_on_insert_;
+        pnh_.param("planner/snap_fov_on_insert", new_snap_insert, snap_fov_on_insert_);
 
         if (new_snap_insert != snap_fov_on_insert_) {
             // Passed at construction, so the planner has to be rebuilt to pick it up.
@@ -291,10 +325,8 @@ public:
             ROS_INFO("Param Changed: snap_fov_on_insert -> %s", new_snap_insert ? "TRUE" : "FALSE");
         }
 
-        bool new_snap_scan = false;
-        if (!nh_.getParam("/planner/snap_fov_on_scan", new_snap_scan)) {
-            new_snap_scan = false;
-        }
+        bool new_snap_scan = snap_fov_on_scan_;
+        pnh_.param("planner/snap_fov_on_scan", new_snap_scan, snap_fov_on_scan_);
 
         if (new_snap_scan != snap_fov_on_scan_) {
             planner_->setSnapFovOnScan(new_snap_scan);
@@ -303,15 +335,14 @@ public:
             ROS_INFO("Param Changed: snap_fov_on_scan -> %s", new_snap_scan ? "TRUE" : "FALSE");
         }
 
-        // 2. Visibility Integrity (Global)
-        bool new_vi = false;
-        nh_.getParam("/planner/use_visibility_integrity", new_vi);
-        // if (nh_.getParam("/planner/use_visibility_integrity", new_vi)) {
-        //     // Found specific param
-        // } 
-        // else if (nh_.getParam("/planner/visibility_integrity/enabled", new_vi)) {
-        //     // Found nested param
-        // }
+        // 2. Visibility Integrity.
+        // NOTE this flag does double duty: VisibilityPlannerBase's setter also
+        // calls ctx_->setUseVisibilityStructure(), which decides whether
+        // initialize_visibility() BUILDS the VI-tree at all -- not just whether
+        // the planner uses it for goal sampling. Flipping it here therefore
+        // costs a full tree rebuild on the next scene refresh.
+        bool new_vi = use_visibility_integrity_;
+        pnh_.param("planner/use_visibility_integrity", new_vi, use_visibility_integrity_);
 
         if (new_vi != use_visibility_integrity_) {
             planner_->setUseVisibilityIntegrity(new_vi);
@@ -320,9 +351,9 @@ public:
             ROS_INFO("Param Changed: use_visibility_integrity -> %s", new_vi ? "TRUE" : "FALSE");
         }
 
-        // 3. Visibility Roadmap (Global)
-        bool new_vr = false;
-        nh_.getParam("/planner/use_visibility_roadmap", new_vr);
+        // 3. Visibility Roadmap
+        bool new_vr = use_visibility_roadmap_;
+        pnh_.param("planner/use_visibility_roadmap", new_vr, use_visibility_roadmap_);
 
         if (new_vr != use_visibility_roadmap_) {
             planner_->setUseVisibilityRoadmap(new_vr);
@@ -332,9 +363,10 @@ public:
         }
 
 
-        // 4. Shortcutting (Global)
-        bool new_shortcutting = true;
-        nh_.getParam("/planner/enable_shortcutting", new_shortcutting);
+        // 4. Shortcutting. The one key loadStaticConfig() does not read, so the
+        // constructor's initial value stands until the first request.
+        bool new_shortcutting = current_shortcutting_;
+        pnh_.param("planner/enable_shortcutting", new_shortcutting, current_shortcutting_);
 
         if (new_shortcutting != current_shortcutting_) {
             planner_->setShortcutting(new_shortcutting);
@@ -343,10 +375,12 @@ public:
             ROS_INFO("Param Changed: enable_shortcutting -> %s", new_shortcutting ? "TRUE" : "FALSE");
         }
 
-        // 5. Mode (Global)
-        std::string new_mode;
-        nh_.getParam("planner/mode", new_mode);
-        if (new_mode != current_mode_) {
+        // 5. Mode. An absent or empty key leaves the built planner alone: an
+        // empty mode names no planner, so assigning it would make the next
+        // request fail with "Unknown planner mode ''".
+        std::string new_mode = current_mode_;
+        pnh_.param<std::string>("planner/mode", new_mode, current_mode_);
+        if (!new_mode.empty() && new_mode != current_mode_) {
             current_mode_ = new_mode;
             changed_this_cycle = true;
             ROS_INFO("Param Changed: planner/mode -> %s", current_mode_.c_str());
@@ -580,6 +614,7 @@ public:
         solver.setUseFarthestInsertion(vistsp_use_farthest_);
         solver.setUseCheapestInsertion(vistsp_use_cheapest_);
         solver.setUseTwoOpt(vistsp_use_two_opt_);
+        solver.setTrace(vistsp_trace_);
 
         ROS_WARN("Executing VisTSP tour with Mode: %s over %lu targets "
                  "(nearest=%d farthest=%d cheapest=%d two_opt=%d, coverage=%d)",

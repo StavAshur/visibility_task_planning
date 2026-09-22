@@ -5,6 +5,7 @@
 #include <limits>
 #include <algorithm>
 #include <cmath>
+#include <iomanip>
 #include <iostream>
 #include <random>
 #include <utility>
@@ -99,6 +100,31 @@ static constexpr bool kGTSPRandomizePairOrder = true;
 static constexpr unsigned kGTSPPairOrderSeed = 20260909u;
 
 /**
+ * @brief Runtime switch for the construction trace. OFF by default.
+ *
+ * WHY RUNTIME AND NOT `static constexpr` LIKE THE TWO ABOVE. Those two change
+ * what the algorithms DO, so they are compile-time by design -- flipping one
+ * invalidates every recorded result, and that should cost a rebuild. This one
+ * changes only what they SAY. It is a diagnostic, wanted on a single watched
+ * run and unwanted in a 20-trial benchmark whose stderr would otherwise carry
+ * thousands of lines, so it has to be switchable without recompiling.
+ *
+ * WHY AN INLINE ACCESSOR RATHER THAN A `static bool`. A namespace-scope
+ * `static` in a header gives every translation unit its OWN copy, so a node
+ * that set it in one .cpp would trace nothing from another. The function-local
+ * static inside an inline function is merged across translation units by the
+ * standard, which is exactly the one-flag-per-process this needs.
+ *
+ * GTSP.h STAYS ROS-FREE (see the file header): this is a plain bool, and it is
+ * planners/LocalVisTSP.h -- which already depends on ROS -- that drives it from
+ * the planner/vistsp/trace parameter.
+ */
+inline bool& gtspTraceEnabled() {
+    static bool enabled = false;
+    return enabled;
+}
+
+/**
  * @brief An E-GTSP instance over node indices [0, n).
  *
  * Built by planners/CoverageTour.h. The clusters must PARTITION the nodes --
@@ -162,6 +188,18 @@ enum class InsertionRule {
     FARTHEST,   ///< 2.2: the cluster farthest from it (the PDF's E-GTSP variant).
     CHEAPEST    ///< 2.3: no separate selection; one global cheapest splice.
 };
+
+/// The rule's name, so the trace can label itself. Matches the strings
+/// planners/LocalVisTSP.h reports each run under, so a trace line and a result
+/// row can be matched up by eye.
+inline const char* insertionRuleName(InsertionRule rule) {
+    switch (rule) {
+        case InsertionRule::NEAREST:  return "nearest";
+        case InsertionRule::FARTHEST: return "farthest";
+        case InsertionRule::CHEAPEST: return "cheapest";
+    }
+    return "?";
+}
 
 
 // ===========================================================================
@@ -520,6 +558,19 @@ inline GTSPTour insertionTour(const GTSPInstance& inst, InsertionRule rule) {
     const int num_clusters = static_cast<int>(inst.clusters.size());
     const int depot_cluster = inst.cluster[inst.depot];
 
+    // The construction trace (gtspTraceEnabled()). Cluster and node INDICES
+    // only -- this file does not know what a target is. planners/LocalVisTSP.h
+    // prints the cluster -> target legend that makes these readable.
+    const bool trace = gtspTraceEnabled();
+    if (trace) {
+        std::cerr << "\n[GTSP trace] ===== " << insertionRuleName(rule)
+                  << " insertion: " << num_clusters << " clusters, "
+                  << inst.cost.size() << " nodes, depot node " << inst.depot
+                  << " in cluster " << depot_cluster << " =====" << std::endl;
+        std::cerr << std::fixed << std::setprecision(4);
+    }
+    int trace_step = 0;
+
     // U of 2.0, as a flag array so that iterating clusters in ascending index
     // order is automatic -- which is half of the 5.2 tie-break.
     std::vector<char> served(num_clusters, 0);
@@ -534,9 +585,13 @@ inline GTSPTour insertionTour(const GTSPInstance& inst, InsertionRule rule) {
     if (remaining > 0) {
         int    seed_cluster = -1;
         double seed_measure = 0.0;
+        // Every candidate and its measure, kept only to print them WITH the
+        // winner marked -- which one won is not known until the scan ends.
+        std::vector<std::pair<int, double> > seen;
         for (int h = 0; h < num_clusters; ++h) {
             if (served[h]) continue;
             const double d = clusterToTourDistance(inst, tour.stops, h);
+            if (trace) seen.push_back(std::make_pair(h, d));
             if (!isFinite(d)) continue;
             // Strict comparison over ascending h: ties keep the lowest cluster
             // index, per 5.2.
@@ -544,6 +599,27 @@ inline GTSPTour insertionTour(const GTSPInstance& inst, InsertionRule rule) {
                                 (rule == InsertionRule::FARTHEST ? d > seed_measure
                                                                  : d < seed_measure);
             if (better) { seed_cluster = h; seed_measure = d; }
+        }
+
+        if (trace) {
+            // The seed is chosen on distance from the DEPOT ALONE, so this is
+            // the step where nearest and farthest must disagree unless the
+            // measures tie. If they pick the same cluster here, the answer is
+            // in this table.
+            std::cerr << "[GTSP trace] step " << (++trace_step)
+                      << " (seed): d(C_h, depot) over " << seen.size()
+                      << " unserved cluster(s), "
+                      << (rule == InsertionRule::FARTHEST ? "taking the MAX"
+                                                          : "taking the MIN")
+                      << std::endl;
+            for (size_t a = 0; a < seen.size(); ++a) {
+                std::cerr << "[GTSP trace]     cluster " << std::setw(3)
+                          << seen[a].first << "   d = " << std::setw(10);
+                if (isFinite(seen[a].second)) std::cerr << seen[a].second;
+                else                          std::cerr << "unreachable";
+                if (seen[a].first == seed_cluster) std::cerr << "   <-- picked";
+                std::cerr << std::endl;
+            }
         }
 
         if (seed_cluster >= 0) {
@@ -560,6 +636,13 @@ inline GTSPTour insertionTour(const GTSPInstance& inst, InsertionRule rule) {
                 }
             }
             if (seed_node >= 0) {
+                if (trace) {
+                    std::cerr << "[GTSP trace]   -> seeded cluster " << seed_cluster
+                              << " with node " << seed_node << " (cost from depot "
+                              << seed_cost << "); tour = depot + this node, cost "
+                              << (2.0 * seed_cost) << " (the edge is traversed"
+                              << " out and back)" << std::endl;
+                }
                 tour.stops.push_back(seed_node);
                 // A two-stop cycle traverses the depot-to-seed edge twice: out
                 // and back. Counting it once here would understate the tour and
@@ -579,23 +662,65 @@ inline GTSPTour insertionTour(const GTSPInstance& inst, InsertionRule rule) {
             // 2.3: selection and insertion collapse into one minimisation over
             // everything. The cluster served is whichever the globally cheapest
             // splice happens to belong to.
+            std::vector<std::pair<int, InsertionCandidate> > seen;
             for (int h = 0; h < num_clusters; ++h) {
                 if (served[h]) continue;
                 InsertionCandidate cand = bestInsertionInCluster(inst, tour.stops, h);
+                if (trace) seen.push_back(std::make_pair(h, cand));
                 if (cand.betterThan(chosen)) chosen = cand;
+            }
+            if (trace) {
+                std::cerr << "[GTSP trace] step " << (++trace_step)
+                          << ": cheapest splice per unserved cluster, over a tour of "
+                          << tour.stops.size() << " stop(s)" << std::endl;
+                for (size_t a = 0; a < seen.size(); ++a) {
+                    const InsertionCandidate& c = seen[a].second;
+                    std::cerr << "[GTSP trace]     cluster " << std::setw(3)
+                              << seen[a].first << "   ";
+                    if (c.valid()) {
+                        std::cerr << "node " << std::setw(4) << c.node
+                                  << " after stop " << std::setw(3) << c.pos
+                                  << "   splice = " << std::setw(10) << c.cost;
+                    } else {
+                        std::cerr << "no finite splice";
+                    }
+                    if (c.node == chosen.node && c.pos == chosen.pos && c.valid()) {
+                        std::cerr << "   <-- picked";
+                    }
+                    std::cerr << std::endl;
+                }
             }
         } else {
             // 2.1 / 2.2: pick the cluster on d(C_h, T) first, then splice it.
             int    pick = -1;
             double measure = 0.0;
+            std::vector<std::pair<int, double> > seen;
             for (int h = 0; h < num_clusters; ++h) {
                 if (served[h]) continue;
                 const double d = clusterToTourDistance(inst, tour.stops, h);
+                if (trace) seen.push_back(std::make_pair(h, d));
                 if (!isFinite(d)) continue;
                 const bool better = (pick < 0) ||
                                     (rule == InsertionRule::FARTHEST ? d > measure
                                                                      : d < measure);
                 if (better) { pick = h; measure = d; }
+            }
+            if (trace) {
+                std::cerr << "[GTSP trace] step " << (++trace_step)
+                          << ": d(C_h, T) over " << seen.size()
+                          << " unserved cluster(s), tour has " << tour.stops.size()
+                          << " stop(s), "
+                          << (rule == InsertionRule::FARTHEST ? "taking the MAX"
+                                                              : "taking the MIN")
+                          << std::endl;
+                for (size_t a = 0; a < seen.size(); ++a) {
+                    std::cerr << "[GTSP trace]     cluster " << std::setw(3)
+                              << seen[a].first << "   d = " << std::setw(10);
+                    if (isFinite(seen[a].second)) std::cerr << seen[a].second;
+                    else                          std::cerr << "unreachable";
+                    if (seen[a].first == pick) std::cerr << "   <-- picked";
+                    std::cerr << std::endl;
+                }
             }
             if (pick >= 0) chosen = bestInsertionInCluster(inst, tour.stops, pick);
         }
@@ -611,6 +736,13 @@ inline GTSPTour insertionTour(const GTSPInstance& inst, InsertionRule rule) {
 
         // Splice into the cycle edge (T[pos], T[pos+1]): the new stop goes at
         // index pos+1, so index 0 -- the depot -- never moves (1.4).
+        if (trace) {
+            std::cerr << "[GTSP trace]   -> spliced node " << chosen.node
+                      << " (cluster " << inst.cluster[chosen.node]
+                      << ") into the edge after stop " << chosen.pos
+                      << "; splice cost " << chosen.cost
+                      << ", tour cost " << (tour.cost + chosen.cost) << std::endl;
+        }
         tour.stops.insert(tour.stops.begin() + (chosen.pos + 1), chosen.node);
         tour.cost += chosen.cost;
         served[inst.cluster[chosen.node]] = 1;
@@ -618,6 +750,15 @@ inline GTSPTour insertionTour(const GTSPInstance& inst, InsertionRule rule) {
     }
 
     tour.feasible = tour.unserved.empty();
+    if (trace) {
+        std::cerr << "[GTSP trace] " << insertionRuleName(rule)
+                  << " built: cost " << tour.cost << ", stops (node/cluster)";
+        for (size_t a = 0; a < tour.stops.size(); ++a) {
+            std::cerr << "  " << tour.stops[a] << "/"
+                      << inst.cluster[tour.stops[a]];
+        }
+        std::cerr << std::endl;
+    }
     if (!tour.feasible) {
         std::cerr << "[GTSP] Error: insertionTour: " << tour.unserved.size()
                   << " cluster(s) unreachable and left unserved:";

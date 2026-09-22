@@ -20,9 +20,9 @@
     flashlight's path with a labelled marker at every stop; then the robot moves.
   -->
 
-  <arg name="num_targets" default="5"/>
+  <arg name="num_targets" default="10"/>
   <!-- Change deliberately: the same seed gives the same targets every time. -->
-  <arg name="rng_seed" default="20260909"/>
+  <arg name="rng_seed" default="112178"/>
   <arg name="max_target_radius" default="0.5"/>
   <arg name="sampling_regions_file"
        default="$(find visual_based_planning)/config/sampling_regions_pillar_grid.yaml"/>
@@ -36,13 +36,18 @@
        an unset service field would arrive as false and silently disable an
        algorithm, so they stay parameters. -->
   <arg name="planner_type" default=""/>
-  <arg name="coverage" default="1"/>
+  <arg name="coverage" default="5"/>
   <arg name="base_locality" default="0.0"/>
   <arg name="two_opt" default="true"/>
   <arg name="nearest" default="true"/>
   <arg name="farthest" default="true"/>
   <arg name="cheapest" default="true"/>
   <arg name="fix_base_on_ik" default="false"/>
+  <!-- The GTSP construction trace on stderr: the cluster -> target legend, every
+       selection step of every insertion rule, and each rule's tour as a sequence
+       of targets. DEFAULT TRUE HERE and false in the node, because this launch
+       file is the one watched run - the benchmark would drown in it. -->
+  <arg name="trace" default="true"/>
 
   <arg name="start_state" default="vertical"/>
   <arg name="execute" default="true"/>
@@ -88,6 +93,7 @@
       <param name="planner/vistsp/use_nearest_insertion"  value="$(arg nearest)"/>
       <param name="planner/vistsp/use_farthest_insertion" value="$(arg farthest)"/>
       <param name="planner/vistsp/use_cheapest_insertion" value="$(arg cheapest)"/>
+      <param name="planner/vistsp/trace"                  value="$(arg trace)"/>
   </node>
 
   <!-- 5. The run itself. -->

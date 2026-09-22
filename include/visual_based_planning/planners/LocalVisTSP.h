@@ -1,5 +1,6 @@
 #pragma once
 
+#include <map>
 #include <vector>
 #include <string>
 #include <limits>
@@ -158,6 +159,18 @@ public:
     void setUseCheapestInsertion(bool on) { use_cheapest_ = on; }
     void setUseTwoOpt(bool on)            { use_two_opt_  = on; }
 
+    /**
+     * @brief Print the construction trace: the cluster -> target legend, every
+     *        selection step inside algorithms/GTSP.h, and each rule's tour as a
+     *        sequence of TARGETS. Off by default.
+     *
+     * For a single watched run. It is per-step and per-cluster, so a 20-trial
+     * benchmark with it on would bury its own output; the node keeps it off
+     * unless planner/vistsp/trace says otherwise.
+     */
+    void setTrace(bool on)                { trace_        = on; }
+    bool getTrace() const                 { return trace_; }
+
     bool getUseNearestInsertion() const  { return use_nearest_; }
     bool getUseFarthestInsertion() const { return use_farthest_; }
     bool getUseCheapestInsertion() const { return use_cheapest_; }
@@ -239,6 +252,12 @@ public:
         }
         const GTSPInstance& inst = result_.instance.gtsp;
 
+        // The trace is driven from here because this is the only layer that
+        // holds both halves: GTSP.h has the search but speaks in cluster
+        // indices, and result_.instance has the cluster -> target mapping.
+        gtspTraceEnabled() = trace_;
+        if (trace_) traceInstance();
+
         // --- 3. every enabled rule, in enum order for reproducibility ------
         const ros::WallTime t_gtsp = ros::WallTime::now();
         addRun(InsertionRule::NEAREST,  "nearest",  use_nearest_);
@@ -282,6 +301,8 @@ public:
                 }
                 run.improved_cost = run.tour.cost;
             }
+
+            if (trace_) traceTour(run);
         }
 
         // --- 4. keep the cheapest ------------------------------------------
@@ -331,6 +352,89 @@ public:
     }
 
 private:
+    /**
+     * @brief The legend that makes algorithms/GTSP.h's trace readable, plus the
+     *        two instance properties that explain most "why are the rules
+     *        identical?" questions.
+     *
+     * GTSP.h prints cluster and node indices because it is index-only by
+     * design. This turns them back into targets.
+     *
+     * IT ALSO COUNTS SHARED CONFIGURATIONS. Under D3 a configuration seeing
+     * several targets becomes one node per target, joined at cost 0. When that
+     * happens a lot -- one vantage point covering most targets -- all three
+     * rules are FORCED to the same tour: the zero-cost glue makes every rule
+     * place the copies together, and there is little left to disagree about.
+     * That is a property of the instance, not a bug in the rules, and the two
+     * counts below are what tell the two apart.
+     */
+    void traceInstance() const {
+        const CoverageTourInstance& ci = result_.instance;
+        const GTSPInstance& inst = ci.gtsp;
+
+        std::cerr << "\n[LocalVisTSP trace] instance: " << inst.clusters.size()
+                  << " clusters over " << inst.cost.size() << " nodes, depot node "
+                  << inst.depot << std::endl;
+        for (size_t h = 0; h < inst.clusters.size(); ++h) {
+            const int target = (h < ci.cluster_target.size()) ? ci.cluster_target[h] : -1;
+            std::cerr << "[LocalVisTSP trace]   cluster " << h << " -> ";
+            if (target < 0) std::cerr << "the DEPOT (start configuration)";
+            else            std::cerr << "target " << target;
+            std::cerr << ", " << inst.clusters[h].size() << " node(s):";
+            for (size_t a = 0; a < inst.clusters[h].size(); ++a) {
+                const int v = inst.clusters[h][a];
+                std::cerr << " " << v;
+                if (v < static_cast<int>(ci.node_vertex.size())) {
+                    std::cerr << "(cfg " << ci.node_vertex[v] << ")";
+                }
+            }
+            std::cerr << std::endl;
+        }
+
+        // How many configurations serve more than one target. Each such
+        // configuration is the zero-cost glue described above.
+        std::map<int, int> per_vertex;
+        for (size_t v = 0; v < ci.node_vertex.size(); ++v) ++per_vertex[ci.node_vertex[v]];
+        int shared = 0, most = 0;
+        for (std::map<int, int>::const_iterator it = per_vertex.begin();
+             it != per_vertex.end(); ++it) {
+            if (it->second > 1) ++shared;
+            if (it->second > most) most = it->second;
+        }
+        std::cerr << "[LocalVisTSP trace]   " << per_vertex.size()
+                  << " distinct configuration(s); " << shared
+                  << " of them serve more than one target, the busiest serving "
+                  << most << "." << std::endl;
+        if (most >= static_cast<int>(inst.clusters.size()) - 1 &&
+            inst.clusters.size() > 1) {
+            std::cerr << "[LocalVisTSP trace]   NOTE: one configuration sees EVERY"
+                      << " target, so all three rules are forced to the same tour."
+                      << std::endl;
+        }
+    }
+
+    /// One finished run, as the sequence of TARGETS it visits. This is the line
+    /// to compare between rules: two rules agreeing here agree completely.
+    void traceTour(const LocalVisTSPRun& run) const {
+        const CoverageTourInstance& ci = result_.instance;
+        std::cerr << "[LocalVisTSP trace] " << run.name << ": cost "
+                  << run.construction_cost;
+        if (run.two_opt_ran) {
+            std::cerr << " -> " << run.improved_cost << " after 2-opt"
+                      << (run.two_opt_improved ? " (improved)" : " (no move taken)");
+        }
+        std::cerr << "; targets";
+        for (size_t a = 0; a < run.tour.stops.size(); ++a) {
+            const int v = run.tour.stops[a];
+            const int target = (v >= 0 && v < static_cast<int>(ci.node_target.size()))
+                             ? ci.node_target[v] : -1;
+            std::cerr << "  ";
+            if (target < 0) std::cerr << "[start]";
+            else            std::cerr << target;
+        }
+        std::cerr << "  [start]" << std::endl;
+    }
+
     void addRun(InsertionRule rule, const char* name, bool enabled) {
         if (!enabled) return;
         LocalVisTSPRun run;
@@ -409,6 +513,7 @@ private:
     bool use_farthest_ = true;
     bool use_cheapest_ = true;
     bool use_two_opt_  = true;
+    bool trace_        = false;
 
     CoverageTourParams tour_params_;
     LocalVisTSPResult  result_;

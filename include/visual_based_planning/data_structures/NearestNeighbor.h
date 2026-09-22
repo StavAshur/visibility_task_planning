@@ -12,6 +12,7 @@
 
 #include "nanoflann.hpp"   // The header you just downloaded
 #include "Graph.h"
+#include "../common/JointMetric.h"
 
 using namespace nanoflann;
 
@@ -49,18 +50,21 @@ struct RobotStateDistance {
     std::string group_name;
     
     std::vector<const moveit::core::JointModel*> active_joints_;
-    double prismatic_weight_;
+    /// Whether to apply common/JointMetric.h's weighting. Carried per metric
+    /// instance because nanoflann constructs one per index; NearestNeighbor
+    /// passes the same value every time so all of them agree.
+    bool weighted_;
 
     RobotStateDistance(const DataSource &_data_source, 
                        planning_scene::PlanningScenePtr _scene, 
-                       const std::string& _group) 
-        : data_source(_data_source), planning_scene(_scene), group_name(_group), prismatic_weight_(1.0) {
+                       const std::string& _group,
+                       bool _weighted = true) 
+        : data_source(_data_source), planning_scene(_scene), group_name(_group), weighted_(_weighted) {
             if (planning_scene) {
                 const moveit::core::RobotState& state = planning_scene->getCurrentState();
                 const moveit::core::JointModelGroup* jmg = state.getJointModelGroup(group_name);
                 if (jmg) {
                     active_joints_ = jmg->getActiveJointModels();
-                    prismatic_weight_ = static_cast<double>(active_joints_.size());
                 }
             }        
         }
@@ -123,23 +127,15 @@ struct RobotStateDistance {
     inline DistanceType evalMetric(const ElementType *a, const size_t b_idx, size_t size) const {
         if (active_joints_.empty()) return 0.0;
 
+        const size_t n = active_joints_.size();
         double dist_sq = 0.0;
         const ElementType* b = data_source.points[b_idx].config.data();
 
-        for (size_t i = 0; i < size && i < active_joints_.size(); ++i) {
+        for (size_t i = 0; i < size && i < n; ++i) {
             const moveit::core::JointModel* joint = active_joints_[i];
-            
+
             double d = joint->distance(a + i, b + i);
-            
-            if (joint->getType() == moveit::core::JointModel::PRISMATIC) {
-                dist_sq += prismatic_weight_ * d * d;
-            }
-            else 
-                if (joint->getType() == moveit::core::JointModel::REVOLUTE) {
-                    dist_sq += (active_joints_.size() - i) * d * d;
-                }
-                else
-                    dist_sq += d * d;
+            dist_sq += visual_planner::jointDistanceWeight(joint, i, n, weighted_) * d * d;
         }
         return std::sqrt(dist_sq);
     }
@@ -147,19 +143,12 @@ struct RobotStateDistance {
     // Extremely fast accum_dist using cached pointers
     inline DistanceType accum_dist(const ElementType a, const ElementType b, int i) const {
         if (active_joints_.empty()) return (a - b) * (a - b);
-        
-        if (i < active_joints_.size()) {
+
+        const size_t n = active_joints_.size();
+        if (static_cast<size_t>(i) < n) {
             const moveit::core::JointModel* joint = active_joints_[i];
             double d = joint->distance(&a, &b);
-            
-            if (joint->getType() == moveit::core::JointModel::PRISMATIC) {
-                return prismatic_weight_ * d * d;
-            }
-            if (joint->getType() == moveit::core::JointModel::REVOLUTE) {
-                    return (active_joints_.size() - i) * d * d;
-                }
-                else
-                    return d * d;   
+            return visual_planner::jointDistanceWeight(joint, i, n, weighted_) * d * d;
         }
         return (a - b) * (a - b);
     }
@@ -182,6 +171,12 @@ class NearestNeighbor {
     planning_scene::PlanningScenePtr planning_scene_;
     std::string group_name_;
 
+    /// Whether the metric weights joints (common/JointMetric.h). Mirrors
+    /// ValidityChecker's flag; PlanningContext is the single source and
+    /// VisibilityPlannerBase::attachScene() pushes it here, so the roadmap
+    /// cannot be searched under one weighting and costed under another.
+    bool weighted_distance_ = true;
+
 public:
     // NearestNeighbor() : index_(nullptr), dim_(0), group_name_("manipulator") {}
     NearestNeighbor() : index_(nullptr), dim_(0), group_name_("whole_robot") {}
@@ -194,6 +189,17 @@ public:
         planning_scene_ = scene;
         group_name_ = group;
     }
+
+    /**
+     * @brief Turn the per-joint weighting on or off for kNN queries.
+     *
+     * Set it BEFORE the points go in: addPoint() rebuilds the index, and the
+     * metric is constructed there, so a change only reaches queries made after
+     * the next addPoint(). VisibilityPlannerBase::attachScene() sets it at the
+     * same moment it hands over the scene, which is before any point is added.
+     */
+    void setWeightedDistance(bool on) { weighted_distance_ = on; }
+    bool getWeightedDistance() const { return weighted_distance_; }
 
     void addPoint(const std::vector<double>& q, VertexDesc v_id) {
         if (dim_ == 0) dim_ = q.size();
@@ -209,7 +215,7 @@ public:
         
 
         index_ = new RobotKDTree(dim_, cloud_, nanoflann::KDTreeSingleIndexAdaptorParams(10),
-                                 planning_scene_, group_name_);
+                                 planning_scene_, group_name_, weighted_distance_);
         index_->buildIndex();
     }
 
@@ -246,7 +252,8 @@ public:
         size_t search_k = std::min(k, cloud_.points.size());
         
         // Create a temporary metric instance to calculate distances
-        RobotStateDistance<PointCloud> metric(cloud_, planning_scene_, group_name_);
+        RobotStateDistance<PointCloud> metric(cloud_, planning_scene_, group_name_,
+                                              weighted_distance_);
         
         // Store pair <distance, index>
         typedef std::pair<double, size_t> DistIndexPair;

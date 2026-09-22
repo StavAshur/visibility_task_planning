@@ -303,6 +303,10 @@ public:
      */
     void attachScene(const planning_scene::PlanningScenePtr& scene) {
         nn_.setPlanningScene(scene, ctx_->group_name_);
+        // Read back from the context rather than kept here, so the kNN metric
+        // and ValidityChecker::distance() cannot drift apart. Set before any
+        // point is added, which is what NearestNeighbor requires.
+        nn_.setWeightedDistance(ctx_->getWeightedDistance());
     }
 
     /// Rebuilds the shared context for a new scene, then attaches this planner to it.

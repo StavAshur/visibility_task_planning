@@ -13,7 +13,16 @@ planner:
   # failure that showed up as "edge invalid" in the coverage tally. A base-locality
   # radius > 0 pins the base anyway, independently of this.
   fix_base_on_ik: false
-  use_visibility_integrity: true
+  use_visibility_integrity: false
+  # Weight each joint's contribution to the distance between two configurations,
+  # per include/visual_based_planning/common/JointMetric.h: prismatic joints and
+  # early joints count for more, so a metre of base travel outweighs a radian of
+  # wrist. TRUE is the historical behaviour of the roadmap's kNN metric; before
+  # 2026-09-22 it did NOT reach the edge weights, so tour costs from before that
+  # date were measured unweighted and are not comparable with these.
+  # Read once at startup - it decides every edge weight, so it cannot be changed
+  # while a roadmap exists.
+  weighted_distance: true
   use_visibility_roadmap: false
   time_cap: 500 #seconds
 

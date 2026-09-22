@@ -9,6 +9,7 @@
 #include <moveit/planning_scene/planning_scene.h>
 #include <moveit/robot_state/robot_state.h>
 #include "../common/Types.h"
+#include "../common/JointMetric.h"
 
 #include <boost/geometry.hpp>
 #include <boost/geometry/geometries/point.hpp>
@@ -34,6 +35,11 @@ private:
     // std::string group_name_= "manipulator";
     std::string group_name_= "whole_robot";
 
+    /// Whether distance() applies common/JointMetric.h's per-joint weighting.
+    /// True by default: that scheme is what the roadmap's kNN has always used,
+    /// and before 2026-09-22 distance() disagreed with it (see JointMetric.h).
+    bool weighted_distance_ = true;
+
 
 public:
     ValidityChecker(planning_scene::PlanningScenePtr scene, double resolution = 0.05) 
@@ -46,6 +52,19 @@ public:
     void setPlanningScene(const planning_scene::PlanningScenePtr& scene) {
         planning_scene_ = scene;
     }
+
+    /**
+     * @brief Turn the per-joint distance weighting on or off.
+     *
+     * THIS CHANGES EVERY ROADMAP EDGE WEIGHT, and with them the metric closure,
+     * the GTSP cost matrix and every tour cost -- distance() is what addEdge()
+     * is called with. Tour costs from one setting are therefore not comparable
+     * with tour costs from the other. Driven by planner/weighted_distance, which
+     * PlanningContext reads once and pushes to both this and the kNN metric, so
+     * the two cannot drift apart.
+     */
+    void setWeightedDistance(bool on) { weighted_distance_ = on; }
+    bool getWeightedDistance() const { return weighted_distance_; }
 
     void clearObstacles() {
         obstacles_.clear();
@@ -167,7 +186,19 @@ public:
 
 
     /**
-     * @brief Calculates distance respecting joint types (Continuous vs. Revolute).
+     * @brief Distance between two configurations, respecting joint types
+     *        (continuous vs. revolute) and the per-joint weighting.
+     *
+     * THIS IS THE COST OF EVERYTHING DOWNSTREAM. Every graph_.addEdge() is
+     * called with this value, so it is what Dijkstra minimises in
+     * GraphManager::metricClosure(), what fills the GTSP cost matrix, what
+     * clusterToTourDistance() compares for nearest/farthest selection, and what
+     * a reported tour cost is measured in.
+     *
+     * The weighting comes from common/JointMetric.h and is SHARED with the kNN
+     * metric in NearestNeighbor.h. Before 2026-09-22 the weighting existed only
+     * there, so the roadmap was grown under one metric and costed under
+     * another; this call is what closed that gap.
      */
     double distance(const std::vector<double>& a, const std::vector<double>& b) const {
         if (!planning_scene_) return 0.0;
@@ -177,14 +208,15 @@ public:
         if (!jmg) return 0.0;
 
         const auto& active_joints = jmg->getActiveJointModels();
+        const size_t n = active_joints.size();
         double dist_sq = 0.0;
 
-        for (size_t i = 0; i < a.size() && i < active_joints.size(); ++i) {
+        for (size_t i = 0; i < a.size() && i < n; ++i) {
             const moveit::core::JointModel* joint = active_joints[i];
-            
+
             // distance() calculates the correct difference based on joint type
             double d = joint->distance(&a[i], &b[i]);
-            dist_sq += d * d;
+            dist_sq += jointDistanceWeight(joint, i, n, weighted_distance_) * d * d;
         }
         return std::sqrt(dist_sq);
     }
