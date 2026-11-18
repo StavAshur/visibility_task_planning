@@ -1129,15 +1129,15 @@ planners/LocalVisTSP.h  (~300 lines, NEW 2026-09-09)
     busiest -- the usual explanation for all three rules returning the same tour
     is one vantage point seeing most targets, whose split copies are glued at
     cost 0 and leave the rules nothing to disagree about (D3, plan 2.4).
-    traceDistanceMatrix() (2026-11-18), also under the trace: the metric
-    closure over the configurations the instance uses (S = depot, then c1..cN
-    grouped by target, each with its vertex and the targets it sees), printed
-    in 12-column blocks, then the entry range, max asymmetry, and the DETOUR
-    ratio (roadmap cost / straight-line distance in the same metric; median and
-    worst pair) -- the number that says whether the roadmap routes well.
+    traceDistanceSummary() (2026-11-18), also under the trace: NOT the matrix
+    itself (that is only in the CSV, by Stav's choice) but three lines about it,
+    over the configurations the instance uses and labelled as in the CSV: the
+    entry range, max asymmetry, and the DETOUR ratio (roadmap cost /
+    straight-line distance in the same metric; median and worst pair) -- the
+    number that says whether the roadmap routes well.
     writeDistanceMatrixCsv() (2026-11-18), NOT under the trace: when
     setDistanceMatrixFile() names a file (node: planner/vistsp/distance_matrix_file),
-    every solve() overwrites it with the same matrix as CSV -- header row and
+    every solve() overwrites it with the distance matrix as CSV -- header row and
     column "S (start)", "c1 (t0)", "c2 (t0+t2)", cell (row, column) = cost, 0 on
     the diagonal, "inf" if unreachable. The printout and the CSV share
     matrixLayout() (MatrixLayout: order, sees, label(), targetList()), so their

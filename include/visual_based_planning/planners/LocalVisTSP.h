@@ -275,7 +275,7 @@ public:
         // holds both halves: GTSP.h has the search but speaks in cluster
         // indices, and result_.instance has the cluster -> target mapping.
         gtspTraceEnabled() = trace_;
-        if (trace_) { traceInstance(); traceDistanceMatrix(); }
+        if (trace_) { traceInstance(); traceDistanceSummary(); }
         if (!distance_matrix_file_.empty()) writeDistanceMatrixCsv(distance_matrix_file_);
 
         // --- 3. every enabled rule, in enum order for reproducibility ------
@@ -485,7 +485,7 @@ private:
      * each one sees -- "S (start)", "c1 (t0)", "c2 (t0+t2)" -- with '+' between
      * targets because ',' is the CSV separator. The diagonal is 0, an unreachable
      * pair is "inf", and the units are the weighted joint metric (see
-     * traceDistanceMatrix()).
+     * traceDistanceSummary()).
      *
      * @return false, after logging why, if the file cannot be written. The tour
      *         is unaffected either way.
@@ -534,26 +534,14 @@ private:
     }
 
     /**
-     * @brief Prints the distance matrix the GTSP rules see, as a labelled table,
-     *        followed by a few numbers that say whether it is sensible.
+     * @brief Prints a short summary of the distance matrix the GTSP rules see.
      *
-     * OVER CONFIGURATIONS, NOT GTSP NODES. The GTSP matrix (instance.gtsp.cost)
-     * has one row per (configuration, target) pair, so a configuration seeing
-     * three targets appears three times with 0 between its copies. Those rows
-     * carry no information beyond the configuration's own, so the table is the
-     * metric closure restricted to the configurations the instance actually
-     * uses -- every GTSP entry is one of its cells, or 0 between copies.
-     *
-     * ORDER AND LABELS. Rows follow the order of the configurations' first GTSP
-     * node: S (the start, i.e. the depot) first, then grouped by the first target
-     * that credits each one. Each configuration gets a short label c<i>, and a
-     * legend line naming its roadmap vertex and every target it sees. Wide tables
-     * are printed in column blocks so a terminal does not wrap them.
-     *
-     * UNITS are those of every roadmap edge weight: ValidityChecker::distance(),
-     * the weighted joint metric of common/JointMetric.h -- not metres.
-     *
-     * THE SUMMARY. Besides the range of the entries:
+     * The matrix itself goes to the CSV (writeDistanceMatrixCsv()); this prints
+     * only what the CSV does not show at a glance. It covers the configurations
+     * the instance uses (matrixLayout()), named S and c<i> exactly as in the CSV:
+     *   - the range of the entries, in the units of every roadmap edge weight --
+     *     ValidityChecker::distance(), the weighted joint metric of
+     *     common/JointMetric.h, not metres;
      *   - asymmetry, max |c(i,j) - c(j,i)|, which should be ~0 since the roadmap
      *     is undirected;
      *   - DETOUR, the roadmap cost of each pair divided by the straight-line
@@ -564,63 +552,19 @@ private:
      *     not by itself a defect -- but a median far above 1 in an open
      *     environment points at a roadmap too sparse to route well.
      */
-    void traceDistanceMatrix() const {
-        const CoverageTourInstance& ci = result_.instance;
-        const SubsetClosure& cl = ci.closure;
+    void traceDistanceSummary() const {
+        const SubsetClosure& cl = result_.instance.closure;
         const std::string tag = "[LocalVisTSP trace] ";
         const double inf = std::numeric_limits<double>::infinity();
 
         const MatrixLayout layout = matrixLayout();
         const std::vector<int>& order = layout.order;
-        const std::vector<std::vector<int>>& sees = layout.sees;
         const int m = static_cast<int>(order.size());
         if (m == 0) return;
         auto label = [&](int a) { return layout.label(a); };
-        auto targetList = [&](int c) { return layout.targetList(c, ","); };
 
-        std::cerr << "\n" << tag << "distance matrix: " << m
-                  << " configurations (S = start/depot), roadmap shortest-path cost"
-                  << " in the weighted joint metric" << std::endl;
-        for (int a = 0; a < m; ++a) {
-            const int c = order[a];
-            std::cerr << tag << "  " << std::left << std::setw(5) << label(a)
-                      << std::right << "vertex " << std::setw(7) << cl.nodes[c]
-                      << "  sees " << (a == 0 && sees[c].empty() ? "-" : targetList(c))
-                      << std::endl;
-        }
-
-        // --- the table, in blocks of columns ---------------------------------
-        const int kBlock = 12;   // columns per block
-        const int kCell = 8;     // characters per cell
-        const int kRowLabel = 14;
-        for (int col0 = 0; col0 < m; col0 += kBlock) {
-            const int col1 = std::min(m, col0 + kBlock);
-            std::cerr << tag;
-            if (m > kBlock) {
-                std::cerr << "columns " << label(col0) << ".." << label(col1 - 1) << ":";
-            }
-            std::cerr << std::endl << tag << std::setw(kRowLabel) << "";
-            for (int b = col0; b < col1; ++b) std::cerr << std::setw(kCell) << label(b);
-            std::cerr << std::endl;
-
-            for (int a = 0; a < m; ++a) {
-                // Row label: the configuration and its targets, cut to fit.
-                std::string row = label(a) + " " + (a == 0 ? std::string("start")
-                                                            : targetList(order[a]));
-                if (static_cast<int>(row.size()) > kRowLabel - 1) {
-                    row = row.substr(0, kRowLabel - 2) + "+";
-                }
-                std::cerr << tag << std::left << std::setw(kRowLabel) << row << std::right;
-                for (int b = col0; b < col1; ++b) {
-                    const double d = cl.cost[order[a]][order[b]];
-                    if (a == b)        std::cerr << std::setw(kCell) << "-";
-                    else if (d >= inf) std::cerr << std::setw(kCell) << "inf";
-                    else std::cerr << std::setw(kCell) << std::fixed
-                                   << std::setprecision(2) << d;
-                }
-                std::cerr << std::endl;
-            }
-        }
+        std::cerr << "\n" << tag << "distance matrix summary over " << m
+                  << " configurations (labels as in the CSV):" << std::endl;
 
         // --- is it sensible? ---------------------------------------------------
         std::vector<double> entries, detours;
