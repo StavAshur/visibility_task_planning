@@ -6,6 +6,9 @@
 #include <limits>
 #include <algorithm>
 #include <iostream>
+#include <iomanip>
+#include <sstream>
+#include <cmath>
 
 #include <ros/ros.h>
 
@@ -267,7 +270,7 @@ public:
         // holds both halves: GTSP.h has the search but speaks in cluster
         // indices, and result_.instance has the cluster -> target mapping.
         gtspTraceEnabled() = trace_;
-        if (trace_) traceInstance();
+        if (trace_) { traceInstance(); traceDistanceMatrix(); }
 
         // --- 3. every enabled rule, in enum order for reproducibility ------
         const ros::WallTime t_gtsp = ros::WallTime::now();
@@ -422,6 +425,163 @@ private:
                       << " target, so all three rules are forced to the same tour."
                       << std::endl;
         }
+    }
+
+    /**
+     * @brief Prints the distance matrix the GTSP rules see, as a labelled table,
+     *        followed by a few numbers that say whether it is sensible.
+     *
+     * OVER CONFIGURATIONS, NOT GTSP NODES. The GTSP matrix (instance.gtsp.cost)
+     * has one row per (configuration, target) pair, so a configuration seeing
+     * three targets appears three times with 0 between its copies. Those rows
+     * carry no information beyond the configuration's own, so the table is the
+     * metric closure restricted to the configurations the instance actually
+     * uses -- every GTSP entry is one of its cells, or 0 between copies.
+     *
+     * ORDER AND LABELS. Rows follow the order of the configurations' first GTSP
+     * node: S (the start, i.e. the depot) first, then grouped by the first target
+     * that credits each one. Each configuration gets a short label c<i>, and a
+     * legend line naming its roadmap vertex and every target it sees. Wide tables
+     * are printed in column blocks so a terminal does not wrap them.
+     *
+     * UNITS are those of every roadmap edge weight: ValidityChecker::distance(),
+     * the weighted joint metric of common/JointMetric.h -- not metres.
+     *
+     * THE SUMMARY. Besides the range of the entries:
+     *   - asymmetry, max |c(i,j) - c(j,i)|, which should be ~0 since the roadmap
+     *     is undirected;
+     *   - DETOUR, the roadmap cost of each pair divided by the straight-line
+     *     distance between the two configurations in the same metric. 1.00 means
+     *     the roadmap joins them as well as a straight edge would; large values
+     *     mean the shortest roadmap path wanders. The worst pair is named. A
+     *     straight edge may of course be in collision, so a detour above 1 is
+     *     not by itself a defect -- but a median far above 1 in an open
+     *     environment points at a roadmap too sparse to route well.
+     */
+    void traceDistanceMatrix() const {
+        const CoverageTourInstance& ci = result_.instance;
+        const SubsetClosure& cl = ci.closure;
+        const std::string tag = "[LocalVisTSP trace] ";
+        const double inf = std::numeric_limits<double>::infinity();
+
+        // --- which configurations, in which order, seeing which targets -----
+        std::vector<int> order;                                // closure indices
+        std::vector<std::vector<int>> sees(cl.nodes.size());   // by closure index
+        std::vector<char> listed(cl.nodes.size(), 0);
+        for (size_t node = 0; node < ci.node_vertex.size(); ++node) {
+            const int c = ci.node_vertex[node];
+            if (c < 0 || c >= static_cast<int>(cl.nodes.size())) continue;
+            if (ci.node_target[node] >= 0) sees[c].push_back(ci.node_target[node]);
+            if (!listed[c]) { listed[c] = 1; order.push_back(c); }
+        }
+        const int m = static_cast<int>(order.size());
+        if (m == 0) return;
+
+        // Label of the a-th configuration in `order`. The depot is always first.
+        auto label = [&](int a) -> std::string {
+            if (a == 0) return "S";
+            std::ostringstream os;
+            os << "c" << a;
+            return os.str();
+        };
+        auto targetList = [&](int c) -> std::string {
+            if (sees[c].empty()) return "none";
+            std::ostringstream os;
+            for (size_t k = 0; k < sees[c].size(); ++k) os << (k ? "," : "t") << sees[c][k];
+            return os.str();
+        };
+
+        std::cerr << "\n" << tag << "distance matrix: " << m
+                  << " configurations (S = start/depot), roadmap shortest-path cost"
+                  << " in the weighted joint metric" << std::endl;
+        for (int a = 0; a < m; ++a) {
+            const int c = order[a];
+            std::cerr << tag << "  " << std::left << std::setw(5) << label(a)
+                      << std::right << "vertex " << std::setw(7) << cl.nodes[c]
+                      << "  sees " << (a == 0 && sees[c].empty() ? "-" : targetList(c))
+                      << std::endl;
+        }
+
+        // --- the table, in blocks of columns ---------------------------------
+        const int kBlock = 12;   // columns per block
+        const int kCell = 8;     // characters per cell
+        const int kRowLabel = 14;
+        for (int col0 = 0; col0 < m; col0 += kBlock) {
+            const int col1 = std::min(m, col0 + kBlock);
+            std::cerr << tag;
+            if (m > kBlock) {
+                std::cerr << "columns " << label(col0) << ".." << label(col1 - 1) << ":";
+            }
+            std::cerr << std::endl << tag << std::setw(kRowLabel) << "";
+            for (int b = col0; b < col1; ++b) std::cerr << std::setw(kCell) << label(b);
+            std::cerr << std::endl;
+
+            for (int a = 0; a < m; ++a) {
+                // Row label: the configuration and its targets, cut to fit.
+                std::string row = label(a) + " " + (a == 0 ? std::string("start")
+                                                            : targetList(order[a]));
+                if (static_cast<int>(row.size()) > kRowLabel - 1) {
+                    row = row.substr(0, kRowLabel - 2) + "+";
+                }
+                std::cerr << tag << std::left << std::setw(kRowLabel) << row << std::right;
+                for (int b = col0; b < col1; ++b) {
+                    const double d = cl.cost[order[a]][order[b]];
+                    if (a == b)        std::cerr << std::setw(kCell) << "-";
+                    else if (d >= inf) std::cerr << std::setw(kCell) << "inf";
+                    else std::cerr << std::setw(kCell) << std::fixed
+                                   << std::setprecision(2) << d;
+                }
+                std::cerr << std::endl;
+            }
+        }
+
+        // --- is it sensible? ---------------------------------------------------
+        std::vector<double> entries, detours;
+        double asym = 0.0, worst_detour = 0.0;
+        int worst_a = -1, worst_b = -1, unreachable = 0;
+        for (int a = 0; a < m; ++a) {
+            const std::vector<double> qa = planner_.getGraph().getVertexConfig(cl.nodes[order[a]]);
+            for (int b = a + 1; b < m; ++b) {
+                const double ab = cl.cost[order[a]][order[b]];
+                const double ba = cl.cost[order[b]][order[a]];
+                if (ab >= inf || ba >= inf) { ++unreachable; continue; }
+                asym = std::max(asym, std::fabs(ab - ba));
+                entries.push_back(ab);
+
+                const std::vector<double> qb =
+                    planner_.getGraph().getVertexConfig(cl.nodes[order[b]]);
+                const double direct = planner_.distance(qa, qb);
+                if (direct > 1e-9) {
+                    const double r = ab / direct;
+                    detours.push_back(r);
+                    if (r > worst_detour) { worst_detour = r; worst_a = a; worst_b = b; }
+                }
+            }
+        }
+        auto median = [](std::vector<double> v) -> double {
+            if (v.empty()) return 0.0;
+            std::sort(v.begin(), v.end());
+            const size_t n = v.size();
+            return (n % 2) ? v[n / 2] : 0.5 * (v[n / 2 - 1] + v[n / 2]);
+        };
+
+        std::cerr << std::fixed << std::setprecision(2);
+        if (!entries.empty()) {
+            std::cerr << tag << "entries: min " << *std::min_element(entries.begin(), entries.end())
+                      << "  median " << median(entries)
+                      << "  max " << *std::max_element(entries.begin(), entries.end())
+                      << "  (" << entries.size() << " pairs";
+            if (unreachable) std::cerr << ", " << unreachable << " unreachable";
+            std::cerr << "); max asymmetry " << std::setprecision(6) << asym
+                      << std::setprecision(2) << std::endl;
+        }
+        if (!detours.empty()) {
+            std::cerr << tag << "detour (roadmap cost / straight-line distance): median "
+                      << median(detours) << "  max " << worst_detour << " between "
+                      << label(worst_a) << " and " << label(worst_b) << std::endl;
+        }
+        std::cerr.unsetf(std::ios_base::floatfield);
+        std::cerr << std::setprecision(6);
     }
 
     /// One finished run, as the sequence of TARGETS it visits. This is the line

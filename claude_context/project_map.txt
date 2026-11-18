@@ -1105,6 +1105,12 @@ planners/LocalVisTSP.h  (~300 lines, NEW 2026-09-09)
     busiest -- the usual explanation for all three rules returning the same tour
     is one vantage point seeing most targets, whose split copies are glued at
     cost 0 and leave the rules nothing to disagree about (D3, plan 2.4).
+    traceDistanceMatrix() (2026-11-18), also under the trace: the metric
+    closure over the configurations the instance uses (S = depot, then c1..cN
+    grouped by target, each with its vertex and the targets it sees), printed
+    in 12-column blocks, then the entry range, max asymmetry, and the DETOUR
+    ratio (roadmap cost / straight-line distance in the same metric; median and
+    worst pair) -- the number that says whether the roadmap routes well.
   Contents: LocalVisTSPRun (per-rule outcome: construction_cost AND
     improved_cost, two_opt_ran/improved, the tour); LocalVisTSPResult (runs,
     best, path, stop_indices, instance, coverage_incomplete, and the per-phase
