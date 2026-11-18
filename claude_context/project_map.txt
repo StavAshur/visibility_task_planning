@@ -1,6 +1,11 @@
 PROJECT MAP
 ===========
-Last updated: 2026-09-22 (ONE DISTANCE METRIC, a PARAMETER NAMESPACE BUG FIXED,
+Last updated: 2026-11-18 (2D TSP TESTING HARNESS: new top-level directory
+              2d_tsp_testing/, a standalone no-ROS C++14 harness that runs
+              the production GTSP.h heuristics on 2D rectangle-world
+              instances built like the 3D ones. See its section at the end
+              of Part 1 and claude_context/2d_tsp_testing_plan.txt.)
+Previous update: 2026-09-22 (ONE DISTANCE METRIC, a PARAMETER NAMESPACE BUG FIXED,
               and a CONSTRUCTION TRACE.
               (0) THE METRIC IS NOW SHARED. The per-joint weighting -- prismatic
               and early joints count for more, so base travel outweighs wrist
@@ -190,6 +195,8 @@ DIRECTORY TREE
     srv/                         PlanVisibilityPath.srv  PlanVisibilityTour.srv
                                  VisualIK.srv
     src/                         ROS nodes + CUDA
+    2d_tsp_testing/              standalone 2D TSP test harness (no ROS, not
+                                 built by catkin); see its own section below
 
 
 --- ROOT FILES ---------------------------------------------------------------
@@ -1551,6 +1558,76 @@ CROSS-CUTTING NOTES (things that will bite you)
    A freshly constructed planner must be attachScene()d before it can plan.
 
 
+--- 2d_tsp_testing/ (standalone 2D harness, added 2026-11-18) ----------------
+
+Role: Tests tour algorithms on cheap 2D instances BUILT THE SAME WAY AS THE 3D
+  LocalVisTSP INSTANCES, so findings (e.g. why the three insertion rules agree)
+  transfer. Includes ../include/visual_based_planning/algorithms/GTSP.h
+  directly, so it runs the production heuristics, not a copy. NOT part of the
+  catkin package: no package.xml and the package CMakeLists.txt does not
+  add_subdirectory() it. Own CMakeLists.txt, C++14, no ROS; one executable
+  `tsp2d <config>`. Design: claude_context/2d_tsp_testing_plan.txt; model and
+  "how to add an algorithm": 2d_tsp_testing/README.md; copy-paste commands and
+  every config parameter explained: 2d_tsp_testing/USAGE.txt.
+Model (decisions agreed 2026-11-18): axis-aligned rectangle obstacles (open
+  sets) in [0,W]x[0,H]; point robot; OMNIDIRECTIONAL visibility with range R
+  (Environment.h sees() is the single definition); targets uniform in free
+  space or from a file; k viewpoints per target uniform in the radius-R disk
+  and kept iff they see it, or from a file; EVERY viewpoint and the depot are
+  credited with EVERY target they see (recordVisibleTargets analogue); travel
+  costs are EXACT shortest obstacle-avoiding paths (visibility graph over query
+  points + free rectangle corners, dense Dijkstra per query point); D3 split
+  instance built step for step like CoverageTour.h (unreachable points dropped
+  with a note, starved target = error). Sampling failure is an error.
+Files:
+  CMakeLists.txt, README.md, .gitignore (build/, out/)
+  USAGE.txt                      user guide: build/run/summarize/plot commands
+                                 (plot from a host terminal: the container's
+                                 matplotlib has no GUI backend), all ten config
+                                 keys, recipes (targets, viewpoints per target,
+                                 envs, fixed instances, rerunning a seed)
+  include/tsp2d/Geometry.h       Point, Rect, Liang-Barsky segment-vs-open-
+                                 rectangle test (midpoint of the clipped chord)
+  include/tsp2d/Environment.h    env file loader ("bounds W H", "rect ..."),
+                                 inBounds/isFree/segmentFree/sees
+  include/tsp2d/Config.h         strict key/value RunConfig; every key
+                                 required; relative paths resolve against the
+                                 config file's directory; a seed range over a
+                                 fully fixed instance is refused
+  include/tsp2d/PointSets.h      PointSet (depot, targets, viewpoints +
+                                 sampled-for provenance), sampling, point I/O
+  include/tsp2d/TravelMetric.h   Closure (Q x Q costs + predecessor maps over
+                                 graph nodes), buildClosure, closurePath
+  include/tsp2d/TourInstance.h   crediting + D3 split -> GTSPInstance;
+                                 num_shared_viewpoints counts glue sources
+  include/tsp2d/Problem.h        THE EXTENSION POINT: Problem2D (pointers to
+                                 env, points, closure, instance), Solution
+                                 (cyclic PHYSICAL stops, depot first,
+                                 reported_cost), Solver = std::function
+  include/tsp2d/Evaluate.h       independent check: coverage from sees(),
+                                 cost re-summed from the closure, mismatch with
+                                 reported_cost -> invalid
+  include/tsp2d/Output.h         makeDirs, config_used.txt (reproduces a
+                                 seed), tour_<algo>.txt (stop/path lines),
+                                 results.csv rows
+  include/tsp2d/solvers/GTSPHeuristics.h  insertionTour + optional twoOpt
+                                 (GENERALIZED = RP1 as LocalVisTSP, or
+                                 FIXED_NODE); nodeTourToStops collapses
+                                 adjacent copies
+  include/tsp2d/solvers/Registry.h  name -> Solver table: {nearest, farthest,
+                                 cheapest} x {"", +2opt, +2opt-fixed}
+  src/tsp2d.cpp                  executable; config/instance errors abort,
+                                 solver failures become valid=0 rows + exit 1
+  envs/  empty.txt  pillar_grid.txt (3x3 pillars)  pillar_grid_4x4.txt (4x4
+         pillars, 12.5x12.5, same spacing)  two_rooms.txt (doorway)
+  configs/example.txt            10 targets, k=8, R=2.5, seeds 1-5, all solvers
+  scripts/plot_tour.py           one panel per algorithm for a seed directory
+  scripts/summarize.py           per-algorithm mean/std/gap-to-best/wins table
+State 2026-11-18: built in ubuntu1804-husky and configs/example.txt run
+  through to plotting (plot from a host terminal). No correctness checks
+  beyond that yet (plan sec. 5 verification menu not run).
+
+
 ==============================================================================
 PART 2 -- claude_context/ (paper + design notes)
 ==============================================================================
@@ -1738,6 +1815,15 @@ Traveling_Salesman_Problem_cheapest_insertion.html
   Gotcha: those bounds and counts are inline GIFs (IMG000nn_*.GIF) under
     sibling *_files/ directories that were NOT saved with the pages, so the
     constants are not recoverable from these files.
+
+2d_tsp_testing_plan.txt
+  Role: Plan for the 2D TSP testing harness in 2d_tsp_testing/ (2026-11-18).
+  Contents: sec. 1 the 2D-to-3D correspondence table (rectangles, uniform
+    targets, k visible viewpoints in the radius-R disk, cross-crediting, D3
+    splitting, visibility-graph shortest paths); sec. 2 the Solver interface
+    and independent evaluator; sec. 3 layout; sec. 4 file formats; sec. 5 a
+    verification MENU (run on request only), incl. an exact Held-Karp
+    reference solver not yet written.
 
 GTSP_implementation_plan.txt
   Role: Implementation plan for global_plan step 3 (the four GTSP algorithms).

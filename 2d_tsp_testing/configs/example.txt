@@ -1,0 +1,13 @@
+# Example run: 10 random targets on the pillar grid, 8 viewpoints each, over
+# 5 seeds, every registered GTSP heuristic. Format: include/tsp2d/Config.h.
+# Relative paths resolve against THIS file's directory.
+env                  ../envs/pillar_grid_4x4.txt
+seeds                1 5
+view_radius          2.5
+targets              random 20
+viewpoints           sample 8
+depot                0.5 0.5
+max_sample_attempts  10000
+algorithms           nearest farthest cheapest nearest+2opt farthest+2opt cheapest+2opt nearest+2opt-fixed farthest+2opt-fixed cheapest+2opt-fixed
+output_dir           ../out/example
+trace                false

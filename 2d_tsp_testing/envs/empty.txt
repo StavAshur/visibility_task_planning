@@ -1,0 +1,2 @@
+# A 10 x 10 room with no obstacles: travel cost is plain Euclidean distance.
+bounds 10 10

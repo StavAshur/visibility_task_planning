@@ -1,0 +1,201 @@
+================================================================================
+ 2D TSP TESTING HARNESS -- HOW TO USE IT
+================================================================================
+
+This file covers day-to-day use: build, run, look at results, and change the
+experiment. For the model and how to add a new algorithm, see README.md. For
+the design rationale, see ../claude_context/2d_tsp_testing_plan.txt.
+
+Every command below starts with a `cd`, so each block can be pasted on its own
+into a fresh terminal.
+
+
+--------------------------------------------------------------------------------
+ 1. BUILD
+--------------------------------------------------------------------------------
+
+No ROS or catkin needed: only CMake and a C++14 compiler. Works on the host and
+inside the ubuntu1804-husky distrobox. The build goes in build/ (git-ignored).
+
+    cd ~/catkin_ws/src/visual_based_planning/2d_tsp_testing
+    mkdir -p build && cd build && cmake .. && make
+
+Rebuild after editing any header or src/tsp2d.cpp. Config changes do NOT need
+a rebuild.
+
+    cd ~/catkin_ws/src/visual_based_planning/2d_tsp_testing/build && make
+
+
+--------------------------------------------------------------------------------
+ 2. RUN
+--------------------------------------------------------------------------------
+
+The executable takes exactly one argument, a config file:
+
+    cd ~/catkin_ws/src/visual_based_planning/2d_tsp_testing/build
+    ./tsp2d ../configs/example.txt
+
+Output goes to the config's `output_dir` (out/example for the example; out/ is
+git-ignored). Layout:
+
+    out/example/results.csv                   one row per (seed, algorithm)
+    out/example/seed_<s>/config_used.txt      reruns exactly this instance
+    out/example/seed_<s>/targets.txt          the targets, "x y"
+    out/example/seed_<s>/viewpoints.txt       the viewpoints, "x y source"
+    out/example/seed_<s>/tour_<algo>.txt      one tour per algorithm
+
+A rerun with the same output_dir OVERWRITES results.csv and the seed folders
+it writes. Seed folders from an earlier, longer seed range are left behind, so
+give each experiment its own output_dir.
+
+
+--------------------------------------------------------------------------------
+ 3. LOOK AT THE RESULTS
+--------------------------------------------------------------------------------
+
+Summary table, one line per algorithm (valid/invalid runs, mean cost, mean gap
+to the best algorithm on each seed, times best, stops, runtime):
+
+    cd ~/catkin_ws/src/visual_based_planning/2d_tsp_testing
+    python3 scripts/summarize.py out/example/results.csv
+
+Plots: run these from a HOST terminal, not the distrobox. Matplotlib in the
+container has no GUI backend, so plt.show() only prints a warning there.
+
+All tours of seed 1, one panel per algorithm, with visibility disks:
+
+    cd ~/catkin_ws/src/visual_based_planning/2d_tsp_testing
+    python3 scripts/plot_tour.py out/example/seed_1 --radius
+
+Only some algorithms (repeat --algo for each):
+
+    cd ~/catkin_ws/src/visual_based_planning/2d_tsp_testing
+    python3 scripts/plot_tour.py out/example/seed_1 --algo nearest --algo nearest+2opt
+
+Save to an image instead of opening a window (this one also works in the
+container):
+
+    cd ~/catkin_ws/src/visual_based_planning/2d_tsp_testing
+    python3 scripts/plot_tour.py out/example/seed_1 --radius --save seed_1.png
+
+
+--------------------------------------------------------------------------------
+ 4. CHANGE THE PARAMETERS
+--------------------------------------------------------------------------------
+
+All parameters live in the config file. Do not edit configs/example.txt; copy
+it and edit the copy:
+
+    cd ~/catkin_ws/src/visual_based_planning/2d_tsp_testing
+    cp configs/example.txt configs/my_run.txt
+
+Then edit configs/my_run.txt and run it:
+
+    cd ~/catkin_ws/src/visual_based_planning/2d_tsp_testing/build
+    ./tsp2d ../configs/my_run.txt
+
+Rules of the config file:
+  - one "key value(s)" per line; '#' starts a comment
+  - ALL TEN keys are required; a missing, unknown, duplicated or malformed key
+    stops the run with an error naming the line (there are no defaults)
+  - relative paths resolve against the CONFIG FILE's folder, not the folder
+    you run from
+
+The ten keys:
+
+  env                  <path>
+      The environment file. Shipped: ../envs/empty.txt (10x10, no obstacles),
+      ../envs/pillar_grid.txt (10x10, 3x3 pillars),
+      ../envs/pillar_grid_4x4.txt (12.5x12.5, 4x4 pillars, same spacing),
+      ../envs/two_rooms.txt (12x8, two rooms joined by a doorway).
+
+  seeds                <first> <last>
+      Inclusive range; one random instance per seed. `seeds 1 5` is 5 runs.
+
+  view_radius          <R>
+      Visibility range R. Also the radius of the disk around each target that
+      its viewpoints are sampled from.
+
+  targets              random <N>      |  file <path>
+      NUMBER OF TARGETS. `random 10` draws 10 targets uniformly in free space.
+      `file my_targets.txt` loads them from a file, one "x y" per line.
+
+  viewpoints           sample <k>      |  file <path>
+      NUMBER OF VIEWPOINTS (SITES) PER TARGET. `sample 8` draws 8 viewpoints
+      per target from its radius-R disk, keeping only ones that see it. Every
+      viewpoint is then credited with ALL the targets it sees, not just the
+      one it was sampled for. `file my_vps.txt` loads them, one "x y" per line.
+
+  depot                <x> <y>         |  random
+      Start and end point of the tour.
+
+  max_sample_attempts  <n>
+      Random draws allowed per sampled point before giving up. If a target
+      cannot get k visible viewpoints in n draws, the run stops with an error
+      (it is never silently given fewer). Raise it for cramped environments.
+
+  algorithms           <name> [<name> ...]
+      Which solvers to run, space-separated. Registered names:
+          nearest  farthest  cheapest
+          nearest+2opt  farthest+2opt  cheapest+2opt
+          nearest+2opt-fixed  farthest+2opt-fixed  cheapest+2opt-fixed
+      "+2opt" is the generalized RP1 pass as LocalVisTSP runs it;
+      "+2opt-fixed" is the 2-opt pass that keeps each node fixed.
+
+  output_dir           <path>
+      Where results go. Use a new one per experiment (see section 2).
+
+  trace                true | false
+      Print GTSP.h's step-by-step construction trace. Very verbose; use it
+      with one seed and a few targets.
+
+
+--------------------------------------------------------------------------------
+ 5. RECIPES
+--------------------------------------------------------------------------------
+
+Each recipe is the set of lines to change in your copy of the config.
+
+More targets, fewer viewpoints each:
+    targets              random 30
+    viewpoints           sample 4
+
+Many targets, many seeds, for statistics:
+    seeds                1 100
+    targets              random 25
+    output_dir           ../out/t25_s100
+
+A different environment with a shorter view radius:
+    env                  ../envs/two_rooms.txt
+    view_radius          1.5
+    depot                0.5 4.0
+
+Your own environment: create e.g. envs/my_env.txt with
+
+    bounds 10 6                    # workspace [0,10] x [0,6], exactly once
+    rect 4.0 0.0 4.5 4.0           # obstacle: xmin ymin xmax ymax
+    rect 7.0 2.0 9.0 3.0           # as many rect lines as you like
+
+and point the config at it:
+    env                  ../envs/my_env.txt
+
+A hand-made instance (fixed targets and viewpoints). Nothing is random, so use
+exactly ONE seed; a seed range over a fixed instance is refused:
+    seeds                1 1
+    targets              file ../instances/my_targets.txt
+    viewpoints           file ../instances/my_vps.txt
+
+Compare just two algorithms, with the trace on:
+    seeds                3 3
+    targets              random 6
+    algorithms           nearest cheapest
+    trace                true
+
+Rerun one seed of an earlier experiment exactly (no copy/edit needed):
+
+    cd ~/catkin_ws/src/visual_based_planning/2d_tsp_testing/build
+    ./tsp2d ../out/example/seed_3/config_used.txt
+
+Its results go to out/example/seed_3/rerun/, so the original files are not
+touched. Its algorithms line is the original one; to try other algorithms on
+the same instance, copy config_used.txt and edit the copy's algorithms line.

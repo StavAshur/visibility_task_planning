@@ -1,0 +1,8 @@
+# Two 6 x 8 rooms joined by a 1 m doorway, with a table in each room.
+# Forces long detours: targets on opposite sides of the wall are close in
+# Euclidean distance but far in travel cost.
+bounds 12 8
+rect 5.8 0.0 6.2 3.5     # wall, below the door
+rect 5.8 4.5 6.2 8.0     # wall, above the door
+rect 1.5 2.5 3.5 5.0     # table, left room
+rect 8.5 3.0 10.5 5.5    # table, right room

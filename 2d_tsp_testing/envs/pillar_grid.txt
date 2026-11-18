@@ -1,0 +1,12 @@
+# A 10 x 10 room with a 3 x 3 grid of 1 x 1 pillars, the 2D cousin of the
+# pillar-grid scene the 3D VisTSP runs use.
+bounds 10 10
+rect 2.0 2.0 3.0 3.0
+rect 4.5 2.0 5.5 3.0
+rect 7.0 2.0 8.0 3.0
+rect 2.0 4.5 3.0 5.5
+rect 4.5 4.5 5.5 5.5
+rect 7.0 4.5 8.0 5.5
+rect 2.0 7.0 3.0 8.0
+rect 4.5 7.0 5.5 8.0
+rect 7.0 7.0 8.0 8.0

@@ -1,0 +1,92 @@
+2D TSP TESTING HARNESS -- PLAN
+=============================
+Written 2026-11-18. Decisions agreed with Stav the same day: C++ core,
+obstacle-avoiding travel costs, omnidirectional visibility, point robot.
+Code lives in 2d_tsp_testing/ at the repository root.
+
+0. PURPOSE
+----------
+Test TSP / E-GTSP algorithms on cheap 2D instances that are built the SAME WAY
+as the 3D LocalVisTSP instances, so behaviour seen here (e.g. the three
+insertion rules agreeing) transfers. The harness includes
+include/visual_based_planning/algorithms/GTSP.h directly, so it exercises the
+production heuristics, not a re-implementation. New algorithms must be cheap
+to add.
+
+1. THE 2D MODEL, AND HOW IT MIRRORS THE 3D PIPELINE
+---------------------------------------------------
+  3D (LocalVisTSP)                         2D harness
+  ---------------------------------------  ----------------------------------
+  scene obstacles                          axis-aligned rectangles in [0,W]x[0,H]
+  target                                   point p, uniform in free space
+  coverage: k configs crediting a target,  k viewpoints q, uniform in the disk
+    within max_target_radius                 of radius R around p, kept iff q is
+                                             free and segment qp crosses no
+                                             rectangle interior
+  recordVisibleTargets() credits a vertex  every viewpoint (and the depot) is
+    with EVERY target it sees                credited with EVERY target it sees
+  node splitting (D3), 0-cost glue,        identical; GTSPInstance built the
+    depot singleton cluster                  way CoverageTour.h builds it
+  roadmap Dijkstra (metric closure)        exact shortest obstacle-avoiding
+                                             paths: visibility graph over
+                                             depot, viewpoints and rectangle
+                                             corners, Dijkstra per query point
+  unreachable credited configs dropped,    identical
+    starved target is an error
+
+Visibility is omnidirectional with range R; the robot is a point. Grazing an
+obstacle boundary or passing a touching-corner gap is allowed (point robot).
+Failing to find k visible viewpoints for a target within max_sample_attempts
+is an ERROR, never a silent skip.
+
+2. EXTENSIBILITY
+----------------
+Every algorithm is a Solver: Solution(const Problem2D&).
+  Problem2D = environment + points + closure (costs and paths) + split
+              GTSPInstance with its node -> point / node -> target maps.
+  Solution  = cyclic list of PHYSICAL stops (closure point indices, depot
+              first), plus the cost the algorithm believes it has.
+Matrix-only algorithms read Problem2D::inst.gtsp; geometric ones (global_plan
+step 6) read the environment and points. Adding an algorithm = one function in
+include/tsp2d/solvers/ plus one line in solvers/Registry.h.
+
+An independent evaluator re-derives coverage from geometry (sees()) and the
+cost from the closure. A solver's own cost is never trusted; a mismatch marks
+the row invalid.
+
+Registered at the start: {nearest, farthest, cheapest} x {plain, +2opt,
++2opt-fixed}. "+2opt" is the generalized RP1 pass exactly as LocalVisTSP runs
+it; "+2opt-fixed" is GTSP.h's fixed-node variant (plan 2.5a).
+
+3. LAYOUT
+---------
+  2d_tsp_testing/
+    README.md, CMakeLists.txt (standalone; no package.xml, so catkin ignores it)
+    include/tsp2d/Geometry.h         Point, Rect, segment-vs-rectangle test
+    include/tsp2d/Environment.h      environment file loader, isFree, sees
+    include/tsp2d/Config.h           strict key/value run configuration
+    include/tsp2d/PointSets.h        sampling + loading/saving points
+    include/tsp2d/TravelMetric.h     visibility graph, closure, paths
+    include/tsp2d/TourInstance.h     crediting + splitting into a GTSPInstance
+    include/tsp2d/Problem.h          Problem2D, Solution, Solver
+    include/tsp2d/Evaluate.h         independent check
+    include/tsp2d/Output.h           tour files, CSV
+    include/tsp2d/solvers/GTSPHeuristics.h, solvers/Registry.h
+    src/tsp2d.cpp                    the one executable: config -> results
+    envs/  configs/  scripts/plot_tour.py  scripts/summarize.py
+
+4. FILE FORMATS
+---------------
+Environment: "bounds W H" once, then "rect xmin ymin xmax ymax" lines.
+Points: "x y" per line. Config: "key value..." lines, every key required,
+unknown or duplicate keys are errors; relative paths resolve against the
+config file's directory. Each seed writes targets.txt, viewpoints.txt and
+config_used.txt (fully resolved: rerunning it reproduces the instance), one
+tour_<algorithm>.txt per algorithm, and a row per algorithm in results.csv.
+
+5. VERIFICATION MENU (on request only)
+--------------------------------------
+  - build and run configs/example.txt, plot a seed;
+  - hand-made instances with an obvious optimum;
+  - an exact generalized Held-Karp reference solver for <= ~12 targets, to
+    measure heuristic gaps (would also be the first "new algorithm").
