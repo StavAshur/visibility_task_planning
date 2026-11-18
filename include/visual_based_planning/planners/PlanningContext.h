@@ -76,6 +76,42 @@ public:
     /// them rather than with any one planner.
     bool use_visibility_roadmap_ = false;
 
+    /// Obstacle boxes as handed to the oracle by the last initialize_visibility();
+    /// the VI-tree file records them and load() checks them.
+    std::vector<BoundingBox> obstacle_boxes_;
+    /// VI-tree persistence; see setVITreeFiles(). Empty = off.
+    std::string vi_tree_save_file_;
+    std::string vi_tree_load_file_;
+
+    /**
+     * @brief Provides the VI-tree: loaded from vi_tree_load_file_ when one is set,
+     *        otherwise built, and then saved to vi_tree_save_file_ when one is set.
+     *
+     * A load that fails -- missing or corrupt file, or one built for a different
+     * scenario -- THROWS after logging every reason. It never falls back to a
+     * build: the file was asked for, and a quiet rebuild would turn a mistyped
+     * path or a stale file into minutes of unexplained waiting. The tree keeps
+     * whatever it held before, and the caller's re-initialisation is retried on
+     * the next request.
+     *
+     * A failed save is logged and otherwise ignored: the tree just built is fine,
+     * only the cache is missing.
+     */
+    void buildOrLoadVITree() {
+        if (!vi_tree_load_file_.empty()) {
+            std::string error;
+            if (!vis_integrity_->load(vi_tree_load_file_, obstacle_boxes_, error)) {
+                ROS_ERROR("PlanningContext: cannot use the saved VI-tree. %s", error.c_str());
+                throw std::runtime_error("VI-tree load failed: " + error);
+            }
+            return;
+        }
+        vis_integrity_->build();
+        if (!vi_tree_save_file_.empty()) {
+            vis_integrity_->save(vi_tree_save_file_, obstacle_boxes_);
+        }
+    }
+
     // --- Components ---
     std::shared_ptr<Sampler> sampler_;
     std::shared_ptr<ValidityChecker> validity_checker_;
@@ -169,6 +205,10 @@ public:
     void initialize_visibility(bool build_structure = true) {
         if (!planning_scene_) return;
 
+        // The boxes handed to the oracle on THIS pass, recorded for the VI-tree file's
+        // scenario check. Rebuilt every pass so it always describes the current scene.
+        obstacle_boxes_.clear();
+
         // Get list of collision objects in the world
         // Note: This gets attached bodies and world objects
         std::vector<std::string> object_ids = planning_scene_->getWorld()->getObjectIds();
@@ -205,6 +245,7 @@ public:
                     z_min = center.z() - hz; z_max = center.z() + hz;
                     
                     vis_oracle_->addObstacle(x_min, y_min, z_min, x_max, y_max, z_max);
+                    obstacle_boxes_.push_back({x_min, x_max, y_min, y_max, z_min, z_max});
                     validity_checker_->addObstacle(x_min, y_min, z_min, x_max, y_max, z_max);
                     sampler_->addObstacle(x_min, y_min, z_min, x_max, y_max, z_max);
                 } 
@@ -214,6 +255,8 @@ public:
                     double r = sphere->radius;
                     vis_oracle_->addObstacle(center.x()-r, center.y()-r, center.z()-r, 
                                              center.x()+r, center.y()+r, center.z()+r);
+                    obstacle_boxes_.push_back({center.x()-r, center.x()+r, center.y()-r,
+                                               center.y()+r, center.z()-r, center.z()+r});
                     validity_checker_->addObstacle(center.x()-r, center.y()-r, center.z()-r,
                                                    center.x()+r, center.y()+r, center.z()+r);
                 }
@@ -225,10 +268,16 @@ public:
             setVisibilityIntegrityParams(visibility_integrity_params_);
             setVisibilityToolParams(visibility_tool_params_);
 
-            if(use_visibility_roadmap_)
+            if(use_visibility_roadmap_) {
+                if (!vi_tree_save_file_.empty() || !vi_tree_load_file_.empty()) {
+                    ROS_WARN("PlanningContext: the VI-tree save/load files are ignored: the "
+                             "VIR structure (use_visibility_roadmap) is active, and it is "
+                             "always built.");
+                }
                 vis_roadmap_->build();
+            }
             else
-                vis_integrity_->build();
+                buildOrLoadVITree();
             
         }
 
@@ -313,6 +362,19 @@ public:
     }
 
     void setUseVisibilityStructure(bool enable) { use_visibility_structure_ = enable; }
+
+    /**
+     * @brief Where the VI-tree is saved after a build, and where it is loaded from
+     *        instead of building. Empty disables either.
+     *
+     * Applied on the next initialize_visibility(), i.e. the next context
+     * (re)initialisation. With a load file set no build happens and nothing is
+     * saved; see buildOrLoadVITree().
+     */
+    void setVITreeFiles(const std::string& save_file, const std::string& load_file) {
+        vi_tree_save_file_ = save_file;
+        vi_tree_load_file_ = load_file;
+    }
 
     /**
      * @brief THE single source for whether configuration distance is weighted.

@@ -46,6 +46,13 @@
   <!-- VisPRM only: vertices of the batch roadmap grown before any target is
        considered (planner/prm/initial_roadmap_size). 0 = off. -->
   <arg name="initial_roadmap" default="0"/>
+  <!-- VI-tree persistence: save after building, or load instead of building
+       (planner/visibility_integrity_params/{save,load}_file). "" = off. A load
+       file built for a different scenario is refused with an error. -->
+  <arg name="vi_tree_save" default=""/>
+  <arg name="vi_tree_load" default=""/>
+  <!-- The tour's distance matrix as CSV, rewritten on every request. -->
+  <arg name="distance_matrix_file" default="$(env HOME)/.ros/vistsp_distance_matrix.csv"/>
   <!-- The GTSP construction trace on stderr: the cluster -> target legend, every
        selection step of every insertion rule, and each rule's tour as a sequence
        of targets. DEFAULT TRUE HERE and false in the node, because this launch
@@ -91,6 +98,9 @@
       <!-- Loaded after the YAML so these win over the file's values. -->
       <param name="planner/fix_base_on_ik"                value="$(arg fix_base_on_ik)"/>
       <param name="planner/prm/initial_roadmap_size"      value="$(arg initial_roadmap)"/>
+      <param name="planner/visibility_integrity_params/save_file" value="$(arg vi_tree_save)"/>
+      <param name="planner/visibility_integrity_params/load_file" value="$(arg vi_tree_load)"/>
+      <param name="planner/vistsp/distance_matrix_file"   value="$(arg distance_matrix_file)"/>
       <param name="planner/vistsp/base_locality_radius"   value="$(arg base_locality)"/>
       <param name="planner/vistsp/coverage"               value="$(arg coverage)"/>
       <param name="planner/vistsp/use_two_opt"            value="$(arg two_opt)"/>

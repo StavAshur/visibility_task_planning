@@ -1,6 +1,15 @@
 PROJECT MAP
 ===========
-Last updated: 2026-11-18, later (INITIAL BATCH ROADMAP FOR VisPRM: new
+Last updated: 2026-11-18, latest (VI-TREE FILES AND DISTANCE-MATRIX CSV:
+              VisibilityIntegrity::save()/load() persist the built tree in a
+              binary file that records the scenario it was built for; load()
+              refuses any file whose scenario differs. Configured by
+              planner/visibility_integrity_params/{save_file,load_file} through
+              PlanningContext::setVITreeFiles(); a failed load fails the request,
+              never falls back to a build. LocalVisTSP::writeDistanceMatrixCsv()
+              writes the tour's distance matrix, labelled like the trace's
+              printout, to planner/vistsp/distance_matrix_file on every request.)
+Previous update: 2026-11-18, later (INITIAL BATCH ROADMAP FOR VisPRM: new
               parameter planner/prm/initial_roadmap_size, default 0 = off.
               When set, both VisPRM queries first grow the roadmap to that
               many vertices by BATCH PRM -- sample all, index once via the new
@@ -302,7 +311,9 @@ config/planner_config.yaml
     before any target is considered; refused at start-up outside [0, max_size];
     read once, so changing it needs a node restart)};
     visibility_integrity_params.{num_samples, num_roadmap_samples, vi_threshold,
-    k_neighbors, limit_diameter_factor}.
+    k_neighbors, limit_diameter_factor, save_file, load_file (2026-11-18; VI-tree
+    persistence, "" = off; a load_file that cannot be opened stops the node at
+    start-up)}; vistsp.distance_matrix_file (2026-11-18; "" = off).
   Gotcha: the three algorithm switches are ALSO read from the GLOBAL namespace at
     every service call (see visual_planning_node.cpp::updatePlannerParams), which
     is how experiment_runner overrides them at runtime.
@@ -621,7 +632,9 @@ launch/vistsp_single_run.launch  (NEW 2026-09-17)
     Also `trace` (NEW 2026-09-22), DEFAULT TRUE here and false in the node: this
     is the one watched run, whereas a 20-trial benchmark would drown in it.
     Also `initial_roadmap` (NEW 2026-11-18, default 0 = off) ->
-    planner/prm/initial_roadmap_size, VisPRM's batch roadmap.
+    planner/prm/initial_roadmap_size, VisPRM's batch roadmap; `vi_tree_save` and
+    `vi_tree_load` (default "") -> the VI-tree files; and `distance_matrix_file`,
+    DEFAULT ~/.ros/vistsp_distance_matrix.csv here (off in the YAML).
   HISTORY: planner_type defaults to "", which the node refused until the
     updatePlannerParams namespace bug was fixed on 2026-09-22 (see this file's
     header entry). An empty planner_type now correctly means "the node's
@@ -746,6 +759,17 @@ planners/PlanningContext.h  (~337 lines)
     - setPlanningScene(): swaps the scene and rebuilds the visibility structures.
       This is the expensive path, and it invalidates any held VI-tree node
       pointers.
+    - VI-tree persistence (2026-11-18): setVITreeFiles(save, load);
+      initialize_visibility() records the obstacle boxes it gives the oracle in
+      obstacle_boxes_ (the oracle's own list is never cleared between re-inits,
+      so it accumulates duplicates; harmless for occlusion, which is why the
+      scenario record uses this per-pass list instead), and calls
+      buildOrLoadVITree(): load when a load file is set -- THROWING on any failure,
+      never building instead -- else build, then save when a save file is set (a
+      failed save is only logged). The node catches the throw in preparePlanner
+      and fails the request; params_changed_ stays set, so the next request
+      retries. The files are ignored, with a warning, while the VIR structure is
+      active.
     - sampleVisibilityRegion(): the VI-tree / VIR roadmap dispatch, selected by
       use_visibility_roadmap_ (default false = VI-tree).
     - queryMultiTarget(): the VI-tree's multi-target query, returning false when
@@ -1111,6 +1135,13 @@ planners/LocalVisTSP.h  (~300 lines, NEW 2026-09-09)
     in 12-column blocks, then the entry range, max asymmetry, and the DETOUR
     ratio (roadmap cost / straight-line distance in the same metric; median and
     worst pair) -- the number that says whether the roadmap routes well.
+    writeDistanceMatrixCsv() (2026-11-18), NOT under the trace: when
+    setDistanceMatrixFile() names a file (node: planner/vistsp/distance_matrix_file),
+    every solve() overwrites it with the same matrix as CSV -- header row and
+    column "S (start)", "c1 (t0)", "c2 (t0+t2)", cell (row, column) = cost, 0 on
+    the diagonal, "inf" if unreachable. The printout and the CSV share
+    matrixLayout() (MatrixLayout: order, sees, label(), targetList()), so their
+    labels always agree.
   Contents: LocalVisTSPRun (per-rule outcome: construction_cost AND
     improved_cost, two_opt_ran/improved, the tour); LocalVisTSPResult (runs,
     best, path, stop_indices, instance, coverage_incomplete, and the per-phase
@@ -1243,6 +1274,22 @@ data_structures/VisibilityIntegrity.h  (the VI-TREE -- key contribution)
       score is below vi_threshold; makes a leaf when the score passes or the box
       shrinks below 0.1 m. Also derives a convexity_score from the same data.
     - ComputeLeafPairwiseVisibility(): one all-pairs GPU batch over leaf centers.
+    - save(path, obstacles) / load(path, obstacles, error) (2026-11-18): the
+      built tree in a native-endian binary file -- magic "VITREE\0\1",
+      kFileVersion, a SCENARIO RECORD (workspace bounds, num_samples,
+      vi_threshold, beam_angle, beam_length, obstacle boxes sorted into a
+      canonical order), the node records in pre-order (ids explicit, since ids
+      of nodes the build discarded leave gaps; num_nodes_ is stored as the id
+      range), the leaves_ order, and every visible_from_nodes list in its exact
+      order with scores, then an end marker. A loaded tree is the SAME tree.
+      load() compares the scenario record (params to 1e-9, obstacles to 1e-6)
+      and refuses a mismatch, naming every difference; it is all-or-nothing,
+      replacing the tree only after the whole file validated. VIR-only params
+      (num_roadmap_samples, k_neighbors, limit_diameter_factor, face_samples)
+      are deliberately not recorded. The hard-coded goal box in
+      intersectsWorkspaceBox() is NOT in the record: changing it must bump
+      kFileVersion. Binary because the visibility lists can hold hundreds of
+      millions of entries (observed builds: ~12k leaves in ~2 min, ~25k in ~7).
     - ComputeParentVisibilityBottomUp(): a parent's visibility list is the
       INTERSECTION of its children's (sorted-merge), with the score averaged, and
       the relation is written back into the seer's list so queries at any depth

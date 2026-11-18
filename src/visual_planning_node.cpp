@@ -2,6 +2,7 @@
 #include <moveit/planning_scene_monitor/planning_scene_monitor.h>
 #include <angles/angles.h>
 #include <stdexcept>
+#include <fstream>
 #include <utility>
 
 // Include your headers
@@ -62,6 +63,8 @@ private:
     bool vistsp_use_two_opt_;
     /// Print the GTSP construction trace. Diagnostic, off unless asked for.
     bool vistsp_trace_;
+    /// CSV the tour's distance matrix is written to per request; empty = none.
+    std::string vistsp_distance_matrix_file_;
     int  vistsp_coverage_;
     /// Radius in metres the base is confined to, measured from the start
     /// configuration. <= 0 means UNCONSTRAINED, which runs the same pipeline
@@ -251,6 +254,27 @@ public:
         // Pass to planner
         ctx_->setVisibilityIntegrityParams(vi_params);
 
+        // VI-tree persistence (VisibilityIntegrity::save()/load()). save_file is
+        // written after every build; load_file replaces the build. Relative paths
+        // resolve against the node's working directory, normally ~/.ros. A load
+        // file that does not exist is refused here, at start-up, rather than on
+        // the first request minutes later.
+        std::string vi_save_file, vi_load_file;
+        pnh_.param<std::string>("planner/visibility_integrity_params/save_file", vi_save_file, "");
+        pnh_.param<std::string>("planner/visibility_integrity_params/load_file", vi_load_file, "");
+        if (!vi_load_file.empty() && !std::ifstream(vi_load_file).good()) {
+            ROS_FATAL("planner/visibility_integrity_params/load_file is '%s', which cannot be "
+                      "opened.", vi_load_file.c_str());
+            throw std::runtime_error("VI-tree load_file cannot be opened: " + vi_load_file);
+        }
+        if (!vi_load_file.empty()) {
+            ROS_WARN("VI-tree will be LOADED from %s instead of built%s.", vi_load_file.c_str(),
+                     vi_save_file.empty() ? "" : " (save_file is unused while loading)");
+        } else if (!vi_save_file.empty()) {
+            ROS_WARN("VI-tree will be built and SAVED to %s.", vi_save_file.c_str());
+        }
+        ctx_->setVITreeFiles(vi_save_file, vi_load_file);
+
         loadTourConfig();
     }
 
@@ -269,6 +293,8 @@ public:
         pnh_.param("planner/vistsp/use_cheapest_insertion", vistsp_use_cheapest_, true);
         pnh_.param("planner/vistsp/use_two_opt",            vistsp_use_two_opt_,  true);
         pnh_.param("planner/vistsp/trace",                  vistsp_trace_,        false);
+        pnh_.param<std::string>("planner/vistsp/distance_matrix_file",
+                                vistsp_distance_matrix_file_, "");
         pnh_.param("planner/vistsp/coverage",               vistsp_coverage_,     1);
         pnh_.param("planner/vistsp/base_locality_radius",
                    vistsp_base_locality_radius_, 0.0);
@@ -452,7 +478,15 @@ public:
             planner_->reset();
 
             fresh_scene = ls->diff();
-            ctx_->setPlanningScene(fresh_scene);
+            // Throws when a requested VI-tree file cannot be used; the reason is
+            // already logged. params_changed_ stays set, so the next request
+            // retries the re-initialisation.
+            try {
+                ctx_->setPlanningScene(fresh_scene);
+            } catch (const std::exception& e) {
+                ROS_ERROR("Context initialisation failed (%s); failing this request.", e.what());
+                return false;
+            }
             planner_->attachScene(fresh_scene);
 
             params_changed_ = false;
@@ -634,6 +668,7 @@ public:
         solver.setUseCheapestInsertion(vistsp_use_cheapest_);
         solver.setUseTwoOpt(vistsp_use_two_opt_);
         solver.setTrace(vistsp_trace_);
+        solver.setDistanceMatrixFile(vistsp_distance_matrix_file_);
 
         ROS_WARN("Executing VisTSP tour with Mode: %s over %lu targets "
                  "(nearest=%d farthest=%d cheapest=%d two_opt=%d, coverage=%d)",

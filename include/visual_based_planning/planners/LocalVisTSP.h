@@ -6,6 +6,7 @@
 #include <limits>
 #include <algorithm>
 #include <iostream>
+#include <fstream>
 #include <iomanip>
 #include <sstream>
 #include <cmath>
@@ -179,6 +180,10 @@ public:
      * unless planner/vistsp/trace says otherwise.
      */
     void setTrace(bool on)                { trace_        = on; }
+    /// CSV file the distance matrix is written to after each instance is built,
+    /// overwriting it; empty (the default) writes nothing. Independent of the
+    /// trace. See writeDistanceMatrixCsv().
+    void setDistanceMatrixFile(const std::string& path) { distance_matrix_file_ = path; }
     bool getTrace() const                 { return trace_; }
 
     bool getUseNearestInsertion() const  { return use_nearest_; }
@@ -271,6 +276,7 @@ public:
         // indices, and result_.instance has the cluster -> target mapping.
         gtspTraceEnabled() = trace_;
         if (trace_) { traceInstance(); traceDistanceMatrix(); }
+        if (!distance_matrix_file_.empty()) writeDistanceMatrixCsv(distance_matrix_file_);
 
         // --- 3. every enabled rule, in enum order for reproducibility ------
         const ros::WallTime t_gtsp = ros::WallTime::now();
@@ -428,6 +434,106 @@ private:
     }
 
     /**
+     * @brief Rows and columns of the distance matrix, shared by the printout and
+     *        the CSV so the two always label configurations identically.
+     *
+     * `order` lists the closure indices of the configurations the instance uses,
+     * in the order of their first GTSP node: the depot first, then grouped by the
+     * first target that credits each. Position a in `order` is labelled "S" for
+     * a == 0 and "c<a>" otherwise.
+     */
+    struct MatrixLayout {
+        std::vector<int> order;                  ///< closure indices, depot first
+        std::vector<std::vector<int>> sees;      ///< by closure index: targets seen
+
+        std::string label(int a) const {
+            if (a == 0) return "S";
+            std::ostringstream os;
+            os << "c" << a;
+            return os.str();
+        }
+        /// The targets closure index c sees, as "t0<sep>2<sep>5", or "none".
+        std::string targetList(int c, const char* sep) const {
+            if (sees[c].empty()) return "none";
+            std::ostringstream os;
+            for (size_t k = 0; k < sees[c].size(); ++k) os << (k ? sep : "t") << sees[c][k];
+            return os.str();
+        }
+    };
+
+    MatrixLayout matrixLayout() const {
+        const CoverageTourInstance& ci = result_.instance;
+        const size_t n = ci.closure.nodes.size();
+        MatrixLayout layout;
+        layout.sees.assign(n, std::vector<int>());
+        std::vector<char> listed(n, 0);
+        for (size_t node = 0; node < ci.node_vertex.size(); ++node) {
+            const int c = ci.node_vertex[node];
+            if (c < 0 || c >= static_cast<int>(n)) continue;
+            if (ci.node_target[node] >= 0) layout.sees[c].push_back(ci.node_target[node]);
+            if (!listed[c]) { listed[c] = 1; layout.order.push_back(c); }
+        }
+        return layout;
+    }
+
+    /**
+     * @brief Writes the distance matrix to `path` as CSV, overwriting it.
+     *
+     * Made to be read in a spreadsheet: the first row and the first column name
+     * the configurations, so cell (row R, column C) is the roadmap shortest-path
+     * cost from R to C. The names are the printout's labels with the targets
+     * each one sees -- "S (start)", "c1 (t0)", "c2 (t0+t2)" -- with '+' between
+     * targets because ',' is the CSV separator. The diagonal is 0, an unreachable
+     * pair is "inf", and the units are the weighted joint metric (see
+     * traceDistanceMatrix()).
+     *
+     * @return false, after logging why, if the file cannot be written. The tour
+     *         is unaffected either way.
+     */
+    bool writeDistanceMatrixCsv(const std::string& path) const {
+        const SubsetClosure& cl = result_.instance.closure;
+        const MatrixLayout layout = matrixLayout();
+        const int m = static_cast<int>(layout.order.size());
+        if (m == 0) return false;
+
+        std::ofstream f(path, std::ios::trunc);
+        if (!f) {
+            std::cerr << "[LocalVisTSP] Error: cannot write the distance matrix to "
+                      << path << std::endl;
+            return false;
+        }
+        auto name = [&](int a) -> std::string {
+            if (a == 0) return "S (start)";
+            return layout.label(a) + " (" + layout.targetList(layout.order[a], "+") + ")";
+        };
+
+        f << "from \\ to";
+        for (int b = 0; b < m; ++b) f << ',' << name(b);
+        f << '\n';
+        f << std::fixed << std::setprecision(6);
+        for (int a = 0; a < m; ++a) {
+            f << name(a);
+            for (int b = 0; b < m; ++b) {
+                const double d = cl.cost[layout.order[a]][layout.order[b]];
+                f << ',';
+                if (a == b)                                             f << 0.0;
+                else if (d >= std::numeric_limits<double>::infinity()) f << "inf";
+                else                                                    f << d;
+            }
+            f << '\n';
+        }
+        f.flush();
+        if (!f) {
+            std::cerr << "[LocalVisTSP] Error: writing the distance matrix to " << path
+                      << " failed part-way." << std::endl;
+            return false;
+        }
+        std::cerr << "[LocalVisTSP] Distance matrix (" << m << " x " << m
+                  << ") written to " << path << std::endl;
+        return true;
+    }
+
+    /**
      * @brief Prints the distance matrix the GTSP rules see, as a labelled table,
      *        followed by a few numbers that say whether it is sensible.
      *
@@ -464,32 +570,13 @@ private:
         const std::string tag = "[LocalVisTSP trace] ";
         const double inf = std::numeric_limits<double>::infinity();
 
-        // --- which configurations, in which order, seeing which targets -----
-        std::vector<int> order;                                // closure indices
-        std::vector<std::vector<int>> sees(cl.nodes.size());   // by closure index
-        std::vector<char> listed(cl.nodes.size(), 0);
-        for (size_t node = 0; node < ci.node_vertex.size(); ++node) {
-            const int c = ci.node_vertex[node];
-            if (c < 0 || c >= static_cast<int>(cl.nodes.size())) continue;
-            if (ci.node_target[node] >= 0) sees[c].push_back(ci.node_target[node]);
-            if (!listed[c]) { listed[c] = 1; order.push_back(c); }
-        }
+        const MatrixLayout layout = matrixLayout();
+        const std::vector<int>& order = layout.order;
+        const std::vector<std::vector<int>>& sees = layout.sees;
         const int m = static_cast<int>(order.size());
         if (m == 0) return;
-
-        // Label of the a-th configuration in `order`. The depot is always first.
-        auto label = [&](int a) -> std::string {
-            if (a == 0) return "S";
-            std::ostringstream os;
-            os << "c" << a;
-            return os.str();
-        };
-        auto targetList = [&](int c) -> std::string {
-            if (sees[c].empty()) return "none";
-            std::ostringstream os;
-            for (size_t k = 0; k < sees[c].size(); ++k) os << (k ? "," : "t") << sees[c][k];
-            return os.str();
-        };
+        auto label = [&](int a) { return layout.label(a); };
+        auto targetList = [&](int c) { return layout.targetList(c, ","); };
 
         std::cerr << "\n" << tag << "distance matrix: " << m
                   << " configurations (S = start/depot), roadmap shortest-path cost"
@@ -685,6 +772,7 @@ private:
     bool use_cheapest_ = true;
     bool use_two_opt_  = true;
     bool trace_        = false;
+    std::string distance_matrix_file_;
 
     CoverageTourParams tour_params_;
     LocalVisTSPResult  result_;

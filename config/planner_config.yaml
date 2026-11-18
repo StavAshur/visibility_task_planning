@@ -83,6 +83,16 @@ planner:
     vi_threshold: 0.7
     k_neighbors: 7
     limit_diameter_factor: 1000.0
+    # VI-tree persistence. A build takes minutes; a saved tree loads instead.
+    #   save_file: written after every build (overwritten). "" = don't save.
+    #   load_file: loaded INSTEAD of building. "" = build. The file records the
+    #     scenario it was built for (obstacles, workspace bounds, num_samples,
+    #     vi_threshold, beam parameters); a file that differs, is missing or is
+    #     corrupt is an ERROR, never a silent rebuild. Ignored, with a warning,
+    #     while use_visibility_roadmap is true.
+    # Relative paths resolve against the node's working directory (~/.ros).
+    save_file: ""
+    load_file: ""
 
   # --- VisTSP tour parameters (global_plan step 4, planners/LocalVisTSP.h) ---
   # Read by the plan_visibility_tour service on EVERY call, so a sweep can
@@ -120,3 +130,9 @@ planner:
     #        used to measure what the layered algorithm's extra stages buy --
     #        not a missing setting.
     base_locality_radius: 0.0
+
+    # CSV file the tour's distance matrix is written to on every request
+    # (overwritten). Row and column headers name the configurations -- "S
+    # (start)", "c1 (t0)", "c2 (t0+t2)" -- so cell (row, column) is the roadmap
+    # cost between them. "" = don't write. Relative paths resolve against ~/.ros.
+    distance_matrix_file: ""

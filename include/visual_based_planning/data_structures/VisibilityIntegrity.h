@@ -13,6 +13,9 @@
 #include <map>
 #include <queue>
 #include <numeric>
+#include <cstdint>
+#include <string>
+#include <sstream>
 
 #include <Eigen/Core>
 #include <Eigen/Geometry>
@@ -431,7 +434,456 @@ public:
     bool isBuilt() const { return root_ != nullptr; }
 
 
+/// ========================================================================================================
+/// ========================================================================================================
+/// ============================================ Persistence ===============================================
+/// ========================================================================================================
+/// ========================================================================================================
+//
+// A build takes minutes (about 2 for ~12k leaves, about 7 for ~25k), and running
+// the same scenario again rebuilds the same kind of tree from scratch. save()
+// writes the complete built tree to a binary file and load() restores it, so a
+// repeated run can skip the build.
+//
+// WHAT IS STORED. Everything build() leaves behind: every node (id, parent,
+// children, box, path_idx, is_leaf, index, height, convexity_score,
+// visibility_computed), the order of leaves_, every node's visible_from_nodes
+// list in its exact order with its scores, and num_nodes_ (the id range, which
+// can exceed the node count because ids of nodes the build discarded are not
+// reused). A loaded tree is therefore the same tree, not an equivalent one: the
+// queries see identical lists in identical order.
+//
+// THE SCENARIO RECORD. A tree is only correct for the inputs it was built from,
+// so the file also records them: the workspace bounds, the obstacle boxes, the
+// VI parameters the build reads (num_samples, vi_threshold), and the beam
+// parameters (beam_angle, beam_length). load() compares them with the current
+// ones and REFUSES a file that differs, naming every difference -- a tree from
+// another scene would otherwise sample goals from regions that see nothing. The
+// parameters only the VIR baseline reads (num_roadmap_samples, k_neighbors,
+// limit_diameter_factor, face_samples) are deliberately not recorded, so
+// changing them does not invalidate a saved tree.
+//
+// NOT RECORDED: the hard-coded goal box in intersectsWorkspaceBox(), which the
+// build reads. Changing it must bump kFileVersion, which makes old files refuse
+// to load.
+//
+// FORMAT. Native-endian binary (the file is meant for the machine that wrote
+// it): an 8-byte magic, a version, the scenario record, the node records in
+// pre-order, the leaf order, the visibility lists in node-record order, and an
+// end marker. Binary because the visibility lists can hold hundreds of millions
+// of entries; as text they would be several times larger and slower to parse.
+
+    /**
+     * @brief Writes the built tree to `path`, overwriting it.
+     *
+     * @param obstacles The obstacle boxes the tree was built against, as the
+     *        PlanningContext handed them to the oracle. Recorded so load() can
+     *        tell whether a later scene matches.
+     * @return false, after logging why, if there is no tree or the file cannot be
+     *         written completely. The tree itself is never affected.
+     */
+    bool save(const std::string& path, const std::vector<BoundingBox>& obstacles) const {
+        if (!root_) {
+            ROS_ERROR("[VisibilityIntegrity] save: no tree has been built; nothing written to %s.",
+                      path.c_str());
+            return false;
+        }
+        const ros::WallTime t0 = ros::WallTime::now();
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        if (!out) {
+            ROS_ERROR("[VisibilityIntegrity] save: cannot open %s for writing.", path.c_str());
+            return false;
+        }
+
+        out.write(fileMagic(), kFileMagicSize);
+        writePod<uint32_t>(out, kFileVersion);
+        writeScenario(out, obstacles);
+
+        std::vector<const VINode*> nodes;
+        collectPreorder(root_.get(), nodes);
+
+        writePod<uint64_t>(out, static_cast<uint64_t>(num_nodes_));
+        writePod<uint64_t>(out, static_cast<uint64_t>(nodes.size()));
+        for (const VINode* n : nodes) {
+            writePod<int32_t>(out, n->id);
+            writePod<int32_t>(out, n->parent ? n->parent->id : -1);
+            writePod<int32_t>(out, n->left  ? n->left->id  : -1);
+            writePod<int32_t>(out, n->right ? n->right->id : -1);
+            writePod<uint8_t>(out, n->is_leaf ? 1 : 0);
+            writePod<int32_t>(out, n->index);
+            writePod<int32_t>(out, n->height);
+            writeBox(out, n->box);
+            writePod<double>(out, n->convexity_score);
+            writePod<uint8_t>(out, n->visibility_computed ? 1 : 0);
+            writePod<uint32_t>(out, static_cast<uint32_t>(n->path_idx.size()));
+            out.write(n->path_idx.data(), n->path_idx.size());
+        }
+
+        writePod<uint64_t>(out, static_cast<uint64_t>(leaves_.size()));
+        for (const VINode* leaf : leaves_) writePod<int32_t>(out, leaf->id);
+
+        uint64_t total_pairs = 0;
+        for (const VINode* n : nodes) {
+            writePod<uint64_t>(out, static_cast<uint64_t>(n->visible_from_nodes.size()));
+            for (const auto& p : n->visible_from_nodes) {
+                writePod<int32_t>(out, p.first->id);
+                writePod<double>(out, p.second);
+            }
+            total_pairs += n->visible_from_nodes.size();
+        }
+        writePod<uint32_t>(out, kFileEndMarker);
+
+        out.flush();
+        if (!out) {
+            ROS_ERROR("[VisibilityIntegrity] save: writing %s failed part-way (disk full?). "
+                      "The file is incomplete and will be refused by load().", path.c_str());
+            return false;
+        }
+        const double mb = static_cast<double>(out.tellp()) / (1024.0 * 1024.0);
+        ROS_WARN("[VisibilityIntegrity] Saved tree to %s: %lu nodes, %lu leaves, %lu visibility "
+                 "entries, %.1f MB, %.2f s.",
+                 path.c_str(), nodes.size(), leaves_.size(),
+                 static_cast<unsigned long>(total_pairs), mb,
+                 (ros::WallTime::now() - t0).toSec());
+        return true;
+    }
+
+    /**
+     * @brief Replaces the tree with the one stored in `path`, instead of building.
+     *
+     * The current workspace bounds, VI parameters and beam parameters must already
+     * be set, since the file's scenario record is checked against them and against
+     * `obstacles`.
+     *
+     * All-or-nothing: the file is read and checked completely into new nodes, and
+     * only a fully valid file replaces the current tree. On failure the tree is
+     * exactly as it was.
+     *
+     * @param obstacles The current obstacle boxes, as the PlanningContext handed
+     *        them to the oracle.
+     * @param error     On failure, what was wrong -- every scenario difference, or
+     *                  the first structural defect in the file.
+     * @return true if the tree was replaced.
+     */
+    bool load(const std::string& path, const std::vector<BoundingBox>& obstacles,
+              std::string& error) {
+        const ros::WallTime t0 = ros::WallTime::now();
+        std::ifstream in(path, std::ios::binary);
+        if (!in) { error = "cannot open " + path; return false; }
+
+        char magic[kFileMagicSize];
+        in.read(magic, kFileMagicSize);
+        if (!in || !std::equal(magic, magic + kFileMagicSize, fileMagic())) {
+            error = path + " is not a VI-tree file";
+            return false;
+        }
+        uint32_t version = 0;
+        if (!readPod(in, version) || version != kFileVersion) {
+            error = path + " has format version " + std::to_string(version) +
+                    ", this code reads version " + std::to_string(kFileVersion) +
+                    "; rebuild and save the tree again";
+            return false;
+        }
+        if (!checkScenario(in, obstacles, error)) {
+            error = path + " was built for a different scenario:" + error;
+            return false;
+        }
+
+        // --- node records ------------------------------------------------------
+        uint64_t id_range = 0, node_count = 0;
+        if (!readPod(in, id_range) || !readPod(in, node_count) ||
+            node_count == 0 || node_count > id_range || id_range > kMaxNodes) {
+            error = path + ": bad node counts";
+            return false;
+        }
+        std::vector<std::unique_ptr<VINode>> owner(id_range);   // by id, until linked
+        std::vector<VINode*> by_id(id_range, nullptr);
+        std::vector<int32_t> record_ids, parent_ids, left_ids, right_ids;
+        record_ids.reserve(node_count); parent_ids.reserve(node_count);
+        left_ids.reserve(node_count);   right_ids.reserve(node_count);
+
+        for (uint64_t r = 0; r < node_count; ++r) {
+            int32_t id, parent, left, right, index, height;
+            uint8_t is_leaf, vis_done;
+            uint32_t path_len;
+            BoundingBox box;
+            double convexity;
+            if (!readPod(in, id) || !readPod(in, parent) || !readPod(in, left) ||
+                !readPod(in, right) || !readPod(in, is_leaf) || !readPod(in, index) ||
+                !readPod(in, height) || !readBox(in, box) || !readPod(in, convexity) ||
+                !readPod(in, vis_done) || !readPod(in, path_len) || path_len > 4096) {
+                error = path + ": truncated or corrupt node record " + std::to_string(r);
+                return false;
+            }
+            if (id < 0 || static_cast<uint64_t>(id) >= id_range || by_id[id]) {
+                error = path + ": node record " + std::to_string(r) +
+                        " has an invalid or repeated id " + std::to_string(id);
+                return false;
+            }
+            std::unique_ptr<VINode> node(new VINode());
+            node->id = id;
+            node->box = box;
+            node->path_idx.resize(path_len);
+            if (path_len > 0) in.read(&node->path_idx[0], path_len);
+            node->is_leaf = (is_leaf != 0);
+            node->index = index;
+            node->height = height;
+            node->convexity_score = convexity;
+            node->visibility_computed = (vis_done != 0);
+
+            by_id[id] = node.get();
+            owner[id] = std::move(node);
+            record_ids.push_back(id);
+            parent_ids.push_back(parent);
+            left_ids.push_back(left);
+            right_ids.push_back(right);
+        }
+        if (!in) { error = path + ": truncated in the node records"; return false; }
+
+        // Pre-order puts the root first and is the only node without a parent.
+        if (parent_ids[0] != -1) { error = path + ": first node record is not the root"; return false; }
+
+        auto valid = [&](int32_t id) {
+            return id >= 0 && static_cast<uint64_t>(id) < id_range && by_id[id] != nullptr;
+        };
+        for (uint64_t r = 0; r < node_count; ++r) {
+            VINode* node = by_id[record_ids[r]];
+            if (r > 0) {
+                if (!valid(parent_ids[r])) { error = path + ": dangling parent link"; return false; }
+                node->parent = by_id[parent_ids[r]];
+            }
+            for (int side = 0; side < 2; ++side) {
+                const int32_t child = side ? right_ids[r] : left_ids[r];
+                if (child == -1) continue;
+                if (!valid(child) || !owner[child]) {
+                    error = path + ": dangling or shared child link at node " +
+                            std::to_string(record_ids[r]);
+                    return false;
+                }
+                (side ? node->right : node->left) = std::move(owner[child]);
+            }
+        }
+        std::unique_ptr<VINode> new_root = std::move(owner[record_ids[0]]);
+        for (uint64_t r = 1; r < node_count; ++r) {
+            if (owner[record_ids[r]]) {
+                error = path + ": node " + std::to_string(record_ids[r]) +
+                        " is not reachable from the root";
+                return false;
+            }
+        }
+
+        // --- leaf order --------------------------------------------------------
+        uint64_t leaf_count = 0;
+        if (!readPod(in, leaf_count) || leaf_count > node_count) {
+            error = path + ": bad leaf count";
+            return false;
+        }
+        std::vector<VINode*> new_leaves;
+        new_leaves.reserve(leaf_count);
+        for (uint64_t i = 0; i < leaf_count; ++i) {
+            int32_t id;
+            if (!readPod(in, id) || !valid(id) || !by_id[id]->is_leaf) {
+                error = path + ": bad leaf entry " + std::to_string(i);
+                return false;
+            }
+            new_leaves.push_back(by_id[id]);
+        }
+
+        // --- visibility lists, in node-record order ----------------------------
+        uint64_t total_pairs = 0;
+        for (uint64_t r = 0; r < node_count; ++r) {
+            uint64_t count = 0;
+            if (!readPod(in, count) || count > kMaxVisibleEntries) {
+                error = path + ": bad visibility list length at node " +
+                        std::to_string(record_ids[r]);
+                return false;
+            }
+            auto& list = by_id[record_ids[r]]->visible_from_nodes;
+            list.reserve(static_cast<size_t>(std::min<uint64_t>(count, id_range)));
+            for (uint64_t i = 0; i < count; ++i) {
+                int32_t id;
+                double score;
+                if (!readPod(in, id) || !readPod(in, score) || !valid(id)) {
+                    error = path + ": truncated or corrupt visibility list at node " +
+                            std::to_string(record_ids[r]);
+                    return false;
+                }
+                list.push_back({by_id[id], score});
+            }
+            total_pairs += count;
+        }
+        uint32_t end_marker = 0;
+        if (!readPod(in, end_marker) || end_marker != kFileEndMarker) {
+            error = path + ": missing end marker (incomplete file?)";
+            return false;
+        }
+
+        // --- commit ------------------------------------------------------------
+        root_ = std::move(new_root);
+        leaves_.swap(new_leaves);
+        num_nodes_ = static_cast<size_t>(id_range);
+        accum_.assign(num_nodes_, 0.0);
+        touched_.clear();
+
+        ROS_WARN("[VisibilityIntegrity] Loaded tree from %s: %lu nodes, %lu leaves, %lu "
+                 "visibility entries, %.2f s.",
+                 path.c_str(), static_cast<unsigned long>(node_count), leaves_.size(),
+                 static_cast<unsigned long>(total_pairs), (ros::WallTime::now() - t0).toSec());
+        return true;
+    }
+
+
 private:
+    // --- persistence helpers (see the Persistence section above) -----------------
+
+    /// File signature. A function rather than a static array so the header needs no
+    /// out-of-class definition under C++14.
+    static const char* fileMagic() { return "VITREE\x00\x01"; }
+    static constexpr size_t kFileMagicSize = 8;
+    /// Bump whenever the layout, or anything the build reads that the scenario record
+    /// does not cover, changes. Older files are then refused rather than misread.
+    static constexpr uint32_t kFileVersion = 1;
+    static constexpr uint32_t kFileEndMarker = 0x45455254u;   // "TREE"
+    /// Sanity bounds that stop a corrupt file from requesting absurd allocations.
+    static constexpr uint64_t kMaxNodes = 100000000ull;
+    static constexpr uint64_t kMaxVisibleEntries = 4000000000ull;
+    /// Tolerances for the scenario comparison. Parameters come from the same YAML,
+    /// so they should match exactly; obstacle boxes are recomputed from the scene
+    /// and may differ in the last bits.
+    static constexpr double kParamTolerance = 1e-9;
+    static constexpr double kObstacleTolerance = 1e-6;
+
+    // By value, so passing a static constexpr member is not an ODR-use.
+    template <typename T>
+    static void writePod(std::ostream& out, T value) {
+        out.write(reinterpret_cast<const char*>(&value), sizeof(T));
+    }
+    template <typename T>
+    static bool readPod(std::istream& in, T& value) {
+        in.read(reinterpret_cast<char*>(&value), sizeof(T));
+        return static_cast<bool>(in);
+    }
+    static void writeBox(std::ostream& out, const BoundingBox& b) {
+        writePod<double>(out, b.x_min); writePod<double>(out, b.x_max);
+        writePod<double>(out, b.y_min); writePod<double>(out, b.y_max);
+        writePod<double>(out, b.z_min); writePod<double>(out, b.z_max);
+    }
+    static bool readBox(std::istream& in, BoundingBox& b) {
+        return readPod(in, b.x_min) && readPod(in, b.x_max) && readPod(in, b.y_min) &&
+               readPod(in, b.y_max) && readPod(in, b.z_min) && readPod(in, b.z_max);
+    }
+    static bool sameBox(const BoundingBox& a, const BoundingBox& b, double tol) {
+        return std::fabs(a.x_min - b.x_min) <= tol && std::fabs(a.x_max - b.x_max) <= tol &&
+               std::fabs(a.y_min - b.y_min) <= tol && std::fabs(a.y_max - b.y_max) <= tol &&
+               std::fabs(a.z_min - b.z_min) <= tol && std::fabs(a.z_max - b.z_max) <= tol;
+    }
+    static std::string boxString(const BoundingBox& b) {
+        std::ostringstream os;
+        os << "[" << b.x_min << "," << b.x_max << "] x [" << b.y_min << "," << b.y_max
+           << "] x [" << b.z_min << "," << b.z_max << "]";
+        return os.str();
+    }
+    /// Obstacles in a canonical order, so the record does not depend on the order
+    /// the scene happens to list its objects in.
+    static std::vector<BoundingBox> sortedBoxes(std::vector<BoundingBox> boxes) {
+        std::sort(boxes.begin(), boxes.end(), [](const BoundingBox& a, const BoundingBox& b) {
+            if (a.x_min != b.x_min) return a.x_min < b.x_min;
+            if (a.y_min != b.y_min) return a.y_min < b.y_min;
+            if (a.z_min != b.z_min) return a.z_min < b.z_min;
+            if (a.x_max != b.x_max) return a.x_max < b.x_max;
+            if (a.y_max != b.y_max) return a.y_max < b.y_max;
+            return a.z_max < b.z_max;
+        });
+        return boxes;
+    }
+
+    /// The scenario record: everything the build reads besides the samples it draws.
+    void writeScenario(std::ostream& out, const std::vector<BoundingBox>& obstacles) const {
+        writeBox(out, workspace_bounds_);
+        writePod<int32_t>(out, vi_params_.num_samples);
+        writePod<double>(out, vi_params_.vi_threshold);
+        writePod<double>(out, vis_tool_params_.beam_angle);
+        writePod<double>(out, vis_tool_params_.beam_length);
+        const std::vector<BoundingBox> sorted = sortedBoxes(obstacles);
+        writePod<uint64_t>(out, static_cast<uint64_t>(sorted.size()));
+        for (const BoundingBox& b : sorted) writeBox(out, b);
+    }
+
+    /**
+     * @brief Reads the scenario record and compares it with the current inputs.
+     * @param diff On failure, one line per difference (each starting "\n  "), or a
+     *             note that the record itself is unreadable.
+     * @return true if the file was built for the current scenario.
+     */
+    bool checkScenario(std::istream& in, const std::vector<BoundingBox>& obstacles,
+                       std::string& diff) const {
+        BoundingBox ws;
+        int32_t num_samples = 0;
+        double vi_threshold = 0.0, beam_angle = 0.0, beam_length = 0.0;
+        uint64_t n_obstacles = 0;
+        if (!readBox(in, ws) || !readPod(in, num_samples) || !readPod(in, vi_threshold) ||
+            !readPod(in, beam_angle) || !readPod(in, beam_length) ||
+            !readPod(in, n_obstacles) || n_obstacles > 10000000ull) {
+            diff = " the scenario record is unreadable (truncated or corrupt file)";
+            return false;
+        }
+        std::vector<BoundingBox> stored(static_cast<size_t>(n_obstacles));
+        for (BoundingBox& b : stored) {
+            if (!readBox(in, b)) {
+                diff = " the obstacle list is truncated";
+                return false;
+            }
+        }
+
+        std::ostringstream os;
+        if (!sameBox(ws, workspace_bounds_, kParamTolerance)) {
+            os << "\n  workspace bounds: file " << boxString(ws)
+               << ", now " << boxString(workspace_bounds_);
+        }
+        if (num_samples != vi_params_.num_samples) {
+            os << "\n  visibility_integrity_params/num_samples: file " << num_samples
+               << ", now " << vi_params_.num_samples;
+        }
+        if (std::fabs(vi_threshold - vi_params_.vi_threshold) > kParamTolerance) {
+            os << "\n  visibility_integrity_params/vi_threshold: file " << vi_threshold
+               << ", now " << vi_params_.vi_threshold;
+        }
+        if (std::fabs(beam_angle - vis_tool_params_.beam_angle) > kParamTolerance) {
+            os << "\n  visibility_tool_params/beam_angle: file " << beam_angle
+               << ", now " << vis_tool_params_.beam_angle;
+        }
+        if (std::fabs(beam_length - vis_tool_params_.beam_length) > kParamTolerance) {
+            os << "\n  visibility_tool_params/beam_length: file " << beam_length
+               << ", now " << vis_tool_params_.beam_length;
+        }
+
+        const std::vector<BoundingBox> current = sortedBoxes(obstacles);
+        if (stored.size() != current.size()) {
+            os << "\n  obstacle count: file " << stored.size() << ", now " << current.size();
+        } else {
+            size_t differing = 0, first = 0;
+            for (size_t i = 0; i < stored.size(); ++i) {
+                if (!sameBox(stored[i], current[i], kObstacleTolerance)) {
+                    if (differing == 0) first = i;
+                    ++differing;
+                }
+            }
+            if (differing > 0) {
+                os << "\n  " << differing << " obstacle box(es) differ; e.g. file "
+                   << boxString(stored[first]) << ", now " << boxString(current[first]);
+            }
+        }
+        diff = os.str();
+        return diff.empty();
+    }
+
+    static void collectPreorder(const VINode* node, std::vector<const VINode*>& out) {
+        if (!node) return;
+        out.push_back(node);
+        collectPreorder(node->left.get(), out);
+        collectPreorder(node->right.get(), out);
+    }
+
     std::shared_ptr<VisibilityOracle> vis_oracle_;
     std::shared_ptr<Sampler> sampler_;
     std::mt19937 rng_;
