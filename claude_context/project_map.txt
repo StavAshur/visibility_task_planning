@@ -1,6 +1,21 @@
 PROJECT MAP
 ===========
-Last updated: 2026-11-18 (2D TSP TESTING HARNESS: new top-level directory
+Last updated: 2026-11-18, later (INITIAL BATCH ROADMAP FOR VisPRM: new
+              parameter planner/prm/initial_roadmap_size, default 0 = off.
+              When set, both VisPRM queries first grow the roadmap to that
+              many vertices by BATCH PRM -- sample all, index once via the new
+              NearestNeighbor::addPoints(), connect each new vertex to its k
+              nearest in the final set -- before the start is connected or any
+              target considered (VisPRMPlanner::buildInitialRoadmap()). Motive:
+              tours were routed through a roadmap only as dense as the
+              visibility search needed. Its time is reported as the new
+              roadmap_seconds (LocalVisTSPResult, PlanVisibilityTour.srv, the
+              runner's report/CSV), and coverage_seconds now EXCLUDES it. The
+              node refuses to start if the value is outside [0, max_size].
+              Also noted under VisPRMPlanner.h: the EXISTING insertion loops
+              query k nearest after inserting the vertex, so the vertex finds
+              itself and each tries only k-1 edges -- left unchanged.)
+Previous update: 2026-11-18 (2D TSP TESTING HARNESS: new top-level directory
               2d_tsp_testing/, a standalone no-ROS C++14 harness that runs
               the production GTSP.h heuristics on 2D rectangle-world
               instances built like the 3D ones. See its section at the end
@@ -282,7 +297,10 @@ config/planner_config.yaml
     workspace_bounds; visibility_tool_params (beam_length 3.0, beam_angle 0.26 rad
     ~ 15 deg half-angle); enable_shortcutting; rrt.{goal_bias, max_extension,
     max_iterations}; prm.{num_neighbors, num_samples, max_goals,
-    edge_validation_method (0=LINEAR, 1=BINARY_SEARCH), max_size};
+    edge_validation_method (0=LINEAR, 1=BINARY_SEARCH), max_size,
+    initial_roadmap_size (2026-11-18; 0 = off; VisPRM's batch roadmap grown
+    before any target is considered; refused at start-up outside [0, max_size];
+    read once, so changing it needs a node restart)};
     visibility_integrity_params.{num_samples, num_roadmap_samples, vi_threshold,
     k_neighbors, limit_diameter_factor}.
   Gotcha: the three algorithm switches are ALSO read from the GLOBAL namespace at
@@ -367,6 +385,11 @@ src/vistsp_experiment_runner.cpp  (~800 lines, NEW 2026-09-09)
   Significance: this is where the "what do the extra layers buy" comparison
     will be measured. src/experiment_runner.cpp (the TVMP paper's driver) is
     left untouched.
+  Timing (2026-11-18): TrialOutcome::roadmap_seconds, reported as "initial
+    roadmap" in the console stats and results file and as the roadmap_s CSV
+    column (between wall_s and coverage_s). The roadmap persists across trials,
+    so only a method's first trial normally pays it. initial_roadmap_size is a
+    STATIC node parameter, so the runner cannot vary it per method.
   Kept from experiment_runner.cpp, deliberately: problems are PRE-GENERATED
     ONCE and reused by every method, which is what makes the comparison PAIRED
     and therefore meaningful; region sampling; radius = shortest distance to the
@@ -538,6 +561,10 @@ msg/VisibilityTarget.msg  +  srv/PlanVisibilityTour.srv   (NEW 2026-09-09)
     smooth or draw per leg) and stop_target (-1 for the start configuration),
     plus coverage_incomplete, which is NOT a failure: a tour needs one
     reachable configuration per target, so a coverage deficit is still tourable.
+  Timing fields: roadmap_seconds (2026-11-18, VisPRM's initial batch roadmap),
+    coverage_seconds (which EXCLUDES roadmap_seconds), instance_seconds,
+    gtsp_seconds, expand_seconds, total_seconds. Adding roadmap_seconds changed
+    the generated header, so the package must be rebuilt.
 
 --- launch/ -----------------------------------------------------------------
 
@@ -593,6 +620,8 @@ launch/vistsp_single_run.launch  (NEW 2026-09-17)
     start_state, execute, draw_tour, velocity_scaling, acceleration_scaling.
     Also `trace` (NEW 2026-09-22), DEFAULT TRUE here and false in the node: this
     is the one watched run, whereas a 20-trial benchmark would drown in it.
+    Also `initial_roadmap` (NEW 2026-11-18, default 0 = off) ->
+    planner/prm/initial_roadmap_size, VisPRM's batch roadmap.
   HISTORY: planner_type defaults to "", which the node refused until the
     updatePlannerParams namespace bug was fixed on 2026-09-22 (see this file's
     header entry). An empty planner_type now correctly means "the node's
@@ -652,7 +681,7 @@ common/Types.h
     struct BoundingBox (AABB, min/max per axis -- used everywhere for workspace
     and VI-tree nodes); RRTParams {goal_bias, max_extension, max_iterations};
     PRMParams {num_neighbors, num_samples, max_goals, edge_validation_method,
-    max_size}; VisibilityIntegrityParams {num_samples, num_roadmap_samples,
+    max_size, initial_roadmap_size (2026-11-18; 0 = off, see VisPRMPlanner.h)}; VisibilityIntegrityParams {num_samples, num_roadmap_samples,
     vi_threshold, k_neighbors, face_samples, limit_diameter_factor};
     VisibilityToolParams {beam_angle (HALF-angle, rad), beam_length};
     BaseLocality {enabled, delta, center, ik_group} -- the optional cap on how
@@ -883,6 +912,28 @@ planners/VisPRMPlanner.h  (~390 lines)
     to nothing, since an isolated candidate becomes creditable once the roadmap
     grows around it. The graph is NOT reset and there is no guard against
     reusing it under a different constraint -- see the note below.
+    buildInitialRoadmap(respect_locality) (2026-11-18) -- the first step of BOTH
+    planFrom() and planCoverage() (in the latter right after beginCoverageRun(),
+    which fixes the locality centre and empties the goal lists, so a failed
+    build leaves targets goal-less and the tour layer refuses the instance).
+    When prm.initial_roadmap_size > 0 it grows the roadmap to that many vertices
+    by BATCH PRM: sample all new configurations (sampleLocalUniform() for
+    coverage, plain uniform for planFrom), add them and index them ONCE with
+    NearestNeighbor::addPoints(), then connect each new vertex to its k nearest
+    in the final set (query k+1, skip itself), validating every unordered pair
+    at most once. A TARGET SIZE, so a persistent roadmap is only topped up and
+    later queries pay nothing. No oracle or IK calls: the ordinary scan credits
+    the new vertices afterwards. Fails the query only if fewer than 1 in 100
+    samples are valid, leaving the graph untouched. Records its wall time in
+    VisibilityPlannerBase::initial_roadmap_seconds_ (getInitialRoadmapSeconds())
+    and prints vertex/edge counts, edge-check validity rate and the largest
+    connected components.
+  Known quirk (found 2026-11-18, NOT changed): the expansion and goal loops call
+    addState() -- which indexes the vertex -- BEFORE connectToGraph(), so kNearest
+    returns the vertex itself first and connectToGraph skips it: every such
+    vertex tries k-1 edges, not k. buildInitialRoadmap() queries k+1 to avoid
+    this. Fixing the old loops would change recorded results, so it awaits a
+    decision.
   Intended as a base for VisPRM variants.
 
 planners/PlannerFactory.h  (~67 lines)
@@ -1056,7 +1107,9 @@ planners/LocalVisTSP.h  (~300 lines, NEW 2026-09-09)
     cost 0 and leave the rules nothing to disagree about (D3, plan 2.4).
   Contents: LocalVisTSPRun (per-rule outcome: construction_cost AND
     improved_cost, two_opt_ran/improved, the tour); LocalVisTSPResult (runs,
-    best, path, stop_indices, instance, coverage_incomplete); class LocalVisTSP
+    best, path, stop_indices, instance, coverage_incomplete, and the per-phase
+    seconds -- roadmap_seconds (2026-11-18) is read from the planner's
+    getInitialRoadmapSeconds() and SUBTRACTED from coverage_seconds); class LocalVisTSP
     with setUse{Nearest,Farthest,Cheapest}Insertion() / setUseTwoOpt() plus
     getters, setTourParams(), getResult(), solve().
   The four flags are Stav's spec (2026-09-09): one per insertion rule, one for
@@ -1361,6 +1414,9 @@ data_structures/NearestNeighbor.h
   Gotcha: addPoint() DELETES AND REBUILDS the entire kd-tree on every insertion,
     making roadmap construction O(n^2 log n). This is the most likely target if
     PRM build time needs to come down (cf. commit "trying to make NN faster").
+    addPoints(batch) (2026-11-18) appends many points and rebuilds ONCE; used by
+    VisPRMPlanner::buildInitialRoadmap(). The incremental loops still use
+    addPoint().
 
 data_structures/nanoflann.hpp
   Role: Vendored third-party header (nanoflann kd-tree). Do not edit.
