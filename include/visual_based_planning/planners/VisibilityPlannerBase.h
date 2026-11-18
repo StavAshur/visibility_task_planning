@@ -574,6 +574,10 @@ public:
      *         configuration unreachable, so the planner should stop rather than search.
      */
     bool beginCoverageRun() {
+        // Cleared first, so a query refused below does not report the previous
+        // query's roadmap time as its own (LocalVisTSP subtracts it).
+        initial_roadmap_seconds_ = 0.0;
+
         if (targets_.empty()) {
             ROS_ERROR("Coverage query: no targets set. Call setTargets() first.");
             return false;
