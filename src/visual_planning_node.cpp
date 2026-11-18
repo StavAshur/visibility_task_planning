@@ -189,6 +189,25 @@ public:
         pnh_.param("planner/prm/max_size", prm.max_size, 10000);
         pnh_.param("planner/prm/max_goals", prm.max_goals, 10);
 
+        // VisPRM's initial batch roadmap (VisPRMPlanner::buildInitialRoadmap()).
+        // Absent means 0 -- the phase off, which is how every result before
+        // 2026-11-18 was produced. A value outside [0, max_size] is refused
+        // rather than clamped: negative is meaningless, and above max_size the
+        // query's own expansion would stop growing a roadmap the build had
+        // already pushed past its cap, which is a configuration contradiction.
+        pnh_.param("planner/prm/initial_roadmap_size", prm.initial_roadmap_size, 0);
+        if (prm.initial_roadmap_size < 0 || prm.initial_roadmap_size > prm.max_size) {
+            ROS_FATAL("planner/prm/initial_roadmap_size is %d; it must lie in [0, "
+                      "planner/prm/max_size = %d].",
+                      prm.initial_roadmap_size, prm.max_size);
+            throw std::runtime_error("planner/prm/initial_roadmap_size out of range: " +
+                                     std::to_string(prm.initial_roadmap_size));
+        }
+        if (prm.initial_roadmap_size > 0) {
+            ROS_WARN("VisPRM will grow an initial roadmap of %d vertices before "
+                     "considering any target.", prm.initial_roadmap_size);
+        }
+
         prm_params_ = prm;
 
         visual_planner::VisibilityToolParams vt_params; // Initialized with defaults from Types.h
@@ -626,6 +645,7 @@ public:
         const visual_planner::LocalVisTSPResult& result = solver.getResult();
 
         res.coverage_incomplete = result.coverage_incomplete;
+        res.roadmap_seconds  = result.roadmap_seconds;
         res.coverage_seconds = result.coverage_seconds;
         res.instance_seconds = result.instance_seconds;
         res.gtsp_seconds     = result.gtsp_seconds;

@@ -136,6 +136,13 @@ protected:
     RRTParams rrt_params_;
     PRMParams prm_params_;
 
+    /// Wall-clock seconds the most recent query spent growing the initial
+    /// roadmap (VisPRMPlanner::buildInitialRoadmap()). Zero when the phase is
+    /// off, when the roadmap was already big enough, and always for VisRRT,
+    /// which has no such phase. Kept apart so that LocalVisTSP can report the
+    /// one-time roadmap cost separately from the visibility work.
+    double initial_roadmap_seconds_ = 0.0;
+
     /// Whether a vertex being ADDED, whose position sees a target while the tool points
     /// elsewhere, may be turned by VisualIK into a configuration that looks at it.
     /// Governs VisRRT's plan() and the coverage query's test of each new vertex -- the
@@ -353,6 +360,8 @@ public:
     ValidityChecker& getValidityChecker()  { return ctx_->getValidityChecker(); }
     Sampler& getSampler()                  { return ctx_->getSampler(); }
     Ball getTargetMES() const              { return target_mes_; }
+    /// Seconds the last query spent on the initial roadmap; see initial_roadmap_seconds_.
+    double getInitialRoadmapSeconds() const { return initial_roadmap_seconds_; }
 
     // ========================================================================
     // Primitives

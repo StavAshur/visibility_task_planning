@@ -67,6 +67,15 @@ planner:
     # 0 = LINEAR, 1 = BINARY_SEARCH
     edge_validation_method: 1
     max_size: 500000
+    # Grow the roadmap to this many vertices by BATCH PRM before a VisPRM query
+    # considers any target: sample all of them, index them once, then connect
+    # each to its num_neighbors nearest. Gives the tour a roadmap built for
+    # traversing the environment, not one only as dense as the visibility
+    # search happened to need. A TARGET SIZE: a persistent roadmap already this
+    # big is left alone, so in practice the first query pays and later ones do
+    # not. 0 = off (the behaviour before 2026-11-18). Must be <= max_size.
+    # Read once at node start-up. VisRRT ignores it.
+    initial_roadmap_size: 0
 
   visibility_integrity_params:
     num_samples: 1200

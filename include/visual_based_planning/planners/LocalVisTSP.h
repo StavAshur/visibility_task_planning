@@ -114,7 +114,14 @@ struct LocalVisTSPResult {
     // combinatorial part is negligible; these fields are what test that
     // rather than assuming it.
 
-    /// planCoverage() -- step 2's multi-target query.
+    /// VisPRM's initial batch roadmap (prm/initial_roadmap_size), grown inside
+    /// planCoverage() before any target is considered. Zero when the phase is
+    /// off, when the persistent roadmap was already big enough, and for VisRRT.
+    /// A one-time cost per roadmap, which is why it is kept out of
+    /// coverage_seconds.
+    double roadmap_seconds = 0.0;
+    /// planCoverage() -- step 2's multi-target query -- EXCLUDING roadmap_seconds.
+    /// With the initial roadmap off this is all of planCoverage(), as before.
     double coverage_seconds = 0.0;
     /// buildCoverageTourInstance(), which is where metricClosure() runs its
     /// one Dijkstra per distinct physical goal vertex. Expected to dominate
@@ -226,7 +233,11 @@ public:
         // --- 1. step 2: the multi-target coverage query --------------------
         const ros::WallTime t_coverage = ros::WallTime::now();
         const bool complete = planner_.planCoverage();
-        result_.coverage_seconds = (ros::WallTime::now() - t_coverage).toSec();
+        // planCoverage() grows the initial roadmap first; it is timed there and
+        // split out here, so the two phases are reported apart.
+        result_.roadmap_seconds = planner_.getInitialRoadmapSeconds();
+        result_.coverage_seconds = (ros::WallTime::now() - t_coverage).toSec()
+                                   - result_.roadmap_seconds;
         result_.coverage_incomplete = !complete;
         if (!complete) {
             std::cerr << "[LocalVisTSP] Note: planCoverage() did not reach the"

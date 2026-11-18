@@ -77,6 +77,14 @@ namespace visual_planner {
         int max_goals = 10;
         EdgeCheckMode edge_validation_method = EdgeCheckMode::BINARY_SEARCH;
         int max_size = 10000;
+        /// Vertex count the roadmap is grown to, by batch PRM, BEFORE a VisPRM
+        /// query looks at any target (VisPRMPlanner::buildInitialRoadmap()).
+        /// A TARGET SIZE, not a sample count: a roadmap that persisted from an
+        /// earlier query and already holds this many vertices is left alone.
+        /// 0 disables the phase, which is the behaviour before 2026-11-18.
+        /// Must lie in [0, max_size]; visual_planning_node refuses to start
+        /// otherwise.
+        int initial_roadmap_size = 0;
     };
 
     struct VisibilityIntegrityParams {

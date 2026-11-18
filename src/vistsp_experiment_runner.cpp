@@ -129,6 +129,10 @@ struct TrialOutcome {
     bool coverage_incomplete = false;
 
     double wall_seconds = 0.0;    ///< measured by this process, round trip
+    /// VisPRM's initial batch roadmap; zero unless planner/prm/initial_roadmap_size
+    /// is set AND the persistent roadmap was still short of it on this trial --
+    /// in practice only the first trial of a method pays it.
+    double roadmap_seconds = 0.0;
     double coverage_seconds = 0.0;
     double instance_seconds = 0.0;
     double gtsp_seconds = 0.0;
@@ -574,6 +578,7 @@ private:
         const auto& r = srv.response;
         out.success = r.success;
         out.coverage_incomplete = r.coverage_incomplete;
+        out.roadmap_seconds = r.roadmap_seconds;
         out.coverage_seconds = r.coverage_seconds;
         out.instance_seconds = r.instance_seconds;
         out.gtsp_seconds = r.gtsp_seconds;
@@ -636,6 +641,7 @@ private:
             if (o[i].coverage_incomplete) ++incomplete;
         }
         const Stats total = computeStats(column(o, &TrialOutcome::server_seconds, true));
+        const Stats road  = computeStats(column(o, &TrialOutcome::roadmap_seconds, true));
         const Stats cov   = computeStats(column(o, &TrialOutcome::coverage_seconds, true));
         const Stats inst  = computeStats(column(o, &TrialOutcome::instance_seconds, true));
         const Stats gtsp  = computeStats(column(o, &TrialOutcome::gtsp_seconds, true));
@@ -647,6 +653,7 @@ private:
                   << ", coverage incomplete on " << incomplete << "\n";
         std::cout << std::fixed << std::setprecision(6);
         std::cout << "  -- time, seconds (successful trials) --\n";
+        std::cout << "    initial roadmap: avg " << road.avg  << "  med " << road.median << "\n";
         std::cout << "    coverage query : avg " << cov.avg   << "  med " << cov.median  << "\n";
         std::cout << "    instance/closure: avg " << inst.avg << "  med " << inst.median << "\n";
         std::cout << "    gtsp solve     : avg " << gtsp.avg  << "  med " << gtsp.median << "\n";
@@ -733,12 +740,14 @@ private:
             int ok = 0;
             for (size_t i = 0; i < o.size(); ++i) if (o[i].success) ++ok;
             f << "  successes " << ok << " / " << o.size() << "\n";
-            const char* labels[] = {"coverage", "instance", "gtsp", "expand", "total"};
+            const char* labels[] = {"roadmap", "coverage", "instance", "gtsp", "expand",
+                                    "total"};
             double TrialOutcome::*fields[] = {
+                &TrialOutcome::roadmap_seconds,
                 &TrialOutcome::coverage_seconds, &TrialOutcome::instance_seconds,
                 &TrialOutcome::gtsp_seconds, &TrialOutcome::expand_seconds,
                 &TrialOutcome::server_seconds};
-            for (int k = 0; k < 5; ++k) {
+            for (int k = 0; k < 6; ++k) {
                 const Stats s = computeStats(column(o, fields[k], true));
                 f << "  time " << labels[k] << ": avg " << s.avg
                   << " med " << s.median << " min " << s.min
@@ -761,7 +770,7 @@ private:
             return;
         }
         f << "method,trial,num_targets,has_overlap,success,coverage_incomplete,"
-             "wall_s,coverage_s,instance_s,gtsp_s,expand_s,server_total_s,"
+             "wall_s,roadmap_s,coverage_s,instance_s,gtsp_s,expand_s,server_total_s,"
              "tour_cost,winning_rule,num_stops,num_waypoints,"
              "rule,rule_constructed,rule_improved\n";
         for (size_t m = 0; m < names.size(); ++m) {
@@ -776,7 +785,8 @@ private:
                       << p.targets.size() << ',' << (p.has_overlap ? 1 : 0) << ','
                       << (o.success ? 1 : 0) << ','
                       << (o.coverage_incomplete ? 1 : 0) << ','
-                      << o.wall_seconds << ',' << o.coverage_seconds << ','
+                      << o.wall_seconds << ',' << o.roadmap_seconds << ','
+                      << o.coverage_seconds << ','
                       << o.instance_seconds << ',' << o.gtsp_seconds << ','
                       << o.expand_seconds << ',' << o.server_seconds << ','
                       << o.tour_cost << ',' << o.winning_rule << ','

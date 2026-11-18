@@ -4,6 +4,7 @@
 #include <cmath>
 #include <algorithm>
 #include <memory>
+#include <utility>
 
 #include <ros/ros.h>
 #include <moveit/planning_scene/planning_scene.h>
@@ -214,6 +215,39 @@ public:
         if (index_) delete index_;
         
 
+        index_ = new RobotKDTree(dim_, cloud_, nanoflann::KDTreeSingleIndexAdaptorParams(10),
+                                 planning_scene_, group_name_, weighted_distance_);
+        index_->buildIndex();
+    }
+
+    /**
+     * @brief Adds many points and rebuilds the index ONCE.
+     *
+     * addPoint() rebuilds the whole k-d tree on every call, so inserting N
+     * points one at a time costs N rebuilds -- O(N^2 log N) overall, which is
+     * what makes a large roadmap slow to grow incrementally. A batch PRM knows
+     * all of its points before it queries any of them, so it appends them all
+     * here and pays for a single build.
+     *
+     * The resulting index is identical to the one N addPoint() calls would
+     * leave: the same cloud, the same metric, the same weighting flag.
+     *
+     * @param points (configuration, vertex id) pairs, ids as the GraphManager
+     *               assigned them. An empty batch leaves the index untouched.
+     */
+    void addPoints(const std::vector<std::pair<std::vector<double>, VertexDesc>>& points) {
+        if (points.empty()) return;
+        if (dim_ == 0) dim_ = points.front().first.size();
+
+        cloud_.points.reserve(cloud_.points.size() + points.size());
+        for (const auto& entry : points) {
+            PointCloud::Point p;
+            p.config = entry.first;
+            p.id = entry.second;
+            cloud_.points.push_back(p);
+        }
+
+        if (index_) delete index_;
         index_ = new RobotKDTree(dim_, cloud_, nanoflann::KDTreeSingleIndexAdaptorParams(10),
                                  planning_scene_, group_name_, weighted_distance_);
         index_->buildIndex();

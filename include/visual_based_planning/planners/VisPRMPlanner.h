@@ -1,5 +1,9 @@
 #pragma once
 
+#include <cstdint>
+#include <unordered_set>
+#include <utility>
+
 #include "VisibilityPlannerBase.h"
 
 namespace visual_planner {
@@ -12,6 +16,12 @@ namespace visual_planner {
  * target ball. When visibility guidance is enabled the goal samples are drawn from
  * the context's visibility structure rather than uniformly, which is what
  * distinguishes VisPRM from a plain PRM.
+ *
+ * Optionally (prm/initial_roadmap_size > 0) both queries begin by growing the
+ * roadmap to a fixed size by batch PRM, with no regard for the targets, so that
+ * the paths between goals run through a roadmap built for traversing the
+ * environment rather than one only as dense as the visibility search needed.
+ * See buildInitialRoadmap().
  *
  * Intended as a base for VisPRM variants; the primitives it is written in terms of
  * live in VisibilityPlannerBase.
@@ -46,12 +56,184 @@ public:
 
 protected:
     /**
+     * @brief Grows the roadmap to prm_params_.initial_roadmap_size vertices by
+     *        batch PRM, before the query looks at any target.
+     *
+     * WHY. Left to itself, a query grows the roadmap only until it is answered:
+     * a coverage query stops the moment every target holds k reachable goals.
+     * The roadmap is then exactly as dense as the visibility search happened to
+     * need, and the paths between goals -- which are what a tour is made of --
+     * are routed through whatever sparse graph existed at that point. Growing a
+     * roadmap of a fixed size first, with no regard for the targets, gives the
+     * later phases a graph built for traversing the environment.
+     *
+     * BATCH, NOT INCREMENTAL. All the new configurations are sampled first, the
+     * nearest-neighbour index is built once over them, and only then is each
+     * one connected to its k nearest in the FINAL set. Incremental insertion
+     * would connect vertex i only to its k nearest among the i-1 that came
+     * before it, so the earliest vertices, placed in an almost empty space,
+     * would take long edges -- expensive to validate and often invalid -- and
+     * never look for neighbours again once closer ones arrived. It would also
+     * pay one full k-d tree rebuild per vertex (NearestNeighbor::addPoint()).
+     *
+     * The three phases:
+     *   1. SAMPLE. Draw until (target - existing) valid configurations are in
+     *      hand. Nothing touches the graph until all of them are, so a failure
+     *      here leaves the roadmap exactly as it was.
+     *   2. INSERT. Add each as a vertex (with its forward kinematics, which the
+     *      coverage scan reads later) and index them all in ONE
+     *      NearestNeighbor::addPoints() call.
+     *   3. CONNECT. For each NEW vertex u, query its k + 1 nearest -- the +1
+     *      because u is in the index itself and comes back as its own nearest
+     *      neighbour -- and validate the edge to each. The edge set is the
+     *      UNION over vertices, the usual symmetric kNN graph: (u, v) is tried
+     *      if v is among u's nearest OR u among v's. A pair is validated at
+     *      most once; GraphManager::isEdge() remembers only the edges that
+     *      PASSED, so a separate record of tried pairs is what stops a failed
+     *      check from being repeated from the other end.
+     *
+     * NO VISIBILITY WORK HAPPENS HERE. Neither the oracle nor VisualIK is
+     * called. The vertices are credited with the targets they see by the
+     * ordinary roadmap scan that every query runs after connecting its start
+     * (recordVisibleTargets() in planCoverage(), the oracle loop in planFrom()),
+     * under the usual snap_fov_on_scan rule.
+     *
+     * A PERSISTENT ROADMAP. The size is a target, so a roadmap that kept
+     * vertices from earlier queries is only topped up, and one that already
+     * holds the target is left untouched -- the build is paid once per roadmap,
+     * not once per query. When topping up, only the new vertices search for
+     * neighbours; an old vertex is attached when it is among a new one's
+     * nearest, but does not search again itself.
+     *
+     * @param respect_locality Draw from sampleLocalUniform(), which confines the
+     *        base to the locality disk when one is set (and is plain uniform
+     *        sampling otherwise). The coverage query passes true; the
+     *        single-target query passes false, matching how it samples its own
+     *        expansion. A local run therefore fills its disk -- but the target
+     *        counts every vertex the roadmap holds, wherever it stands.
+     *
+     * @return false, after logging why, only if too few valid configurations
+     *         could be sampled (100 attempts per vertex wanted). The roadmap is
+     *         then unchanged. true when the phase is off or already satisfied.
+     */
+    bool buildInitialRoadmap(bool respect_locality) {
+        initial_roadmap_seconds_ = 0.0;
+
+        const size_t target = static_cast<size_t>(prm_params_.initial_roadmap_size);
+        const size_t existing = graph_.getNumVertices();
+        if (target == 0) return true;
+        if (existing >= target) {
+            ROS_INFO("Initial roadmap: already holds %lu vertices (target %lu); nothing to build.",
+                     existing, target);
+            return true;
+        }
+
+        const ros::WallTime t_begin = ros::WallTime::now();
+        const size_t to_add = target - existing;
+        const size_t max_attempts = 100 * to_add;
+        // Progress is logged in tenths; a build smaller than ten logs none.
+        const size_t log_every = std::max<size_t>(to_add / 10, 1);
+
+        ROS_WARN("Initial roadmap: growing from %lu to %lu vertices by batch PRM "
+                 "(k = %d, %s sampling).",
+                 existing, target, prm_params_.num_neighbors,
+                 (respect_locality && locality_.enabled) ? "locality-confined" : "uniform");
+
+        // --- 1. Sample -----------------------------------------------------
+        std::vector<std::vector<double>> configs;
+        configs.reserve(to_add);
+        size_t attempts = 0;
+        while (configs.size() < to_add) {
+            if (attempts >= max_attempts) {
+                ROS_ERROR("Initial roadmap: only %lu valid configurations in %lu attempts "
+                          "(wanted %lu). The environment is almost entirely in collision, "
+                          "or the sampling bounds are wrong. The roadmap is left unchanged "
+                          "and this query FAILS.",
+                          configs.size(), attempts, to_add);
+                return false;
+            }
+            ++attempts;
+            std::vector<double> q = respect_locality ? sampleLocalUniform()
+                                                     : ctx_->sampler_->sampleUniform();
+            if (!ctx_->validity_checker_->isValid(q)) continue;
+            configs.push_back(std::move(q));
+        }
+        const double sample_seconds = (ros::WallTime::now() - t_begin).toSec();
+        ROS_INFO("Initial roadmap: sampled %lu valid configurations in %lu attempts (%.2f s).",
+                 to_add, attempts, sample_seconds);
+
+        // --- 2. Insert and index once ----------------------------------------
+        std::vector<VertexDesc> new_ids;
+        new_ids.reserve(to_add);
+        std::vector<std::pair<std::vector<double>, VertexDesc>> batch;
+        batch.reserve(to_add);
+        for (const auto& q : configs) {
+            const VertexDesc v = graph_.addVertex(q, solveFK(q));
+            new_ids.push_back(v);
+            batch.emplace_back(q, v);
+        }
+        nn_.addPoints(batch);
+        batch.clear();
+
+        // --- 3. Connect each new vertex to its k nearest in the final set ----
+        // Key of an unordered pair. Vertex ids are dense indices far below 2^32.
+        auto pair_key = [](VertexDesc a, VertexDesc b) -> uint64_t {
+            if (a > b) std::swap(a, b);
+            return (static_cast<uint64_t>(a) << 32) | static_cast<uint64_t>(b);
+        };
+        std::unordered_set<uint64_t> tried;
+        tried.reserve(to_add * static_cast<size_t>(prm_params_.num_neighbors));
+
+        const size_t query_k = static_cast<size_t>(prm_params_.num_neighbors) + 1;
+        size_t edge_checks = 0, edges_added = 0;
+
+        for (size_t i = 0; i < new_ids.size(); ++i) {
+            const VertexDesc u = new_ids[i];
+            const std::vector<double>& q_u = configs[i];
+
+            for (VertexDesc v : nn_.kNearest(q_u, query_k)) {
+                if (v == u) continue;
+                if (!tried.insert(pair_key(u, v)).second) continue;
+
+                const std::vector<double> q_v = graph_.getVertexConfig(v);
+                ++edge_checks;
+                if (validateEdge(q_u, q_v, prm_params_.edge_validation_method)) {
+                    graph_.addEdge(u, v, distance(q_u, q_v));
+                    ++edges_added;
+                }
+            }
+
+            if ((i + 1) % log_every == 0) {
+                ROS_INFO("Initial roadmap: connected %lu / %lu vertices (%lu edges so far).",
+                         i + 1, to_add, edges_added);
+            }
+        }
+
+        initial_roadmap_seconds_ = (ros::WallTime::now() - t_begin).toSec();
+
+        // The component count is the number this phase exists to improve, so it
+        // is printed every time; countConnectedComponents() lists the largest few.
+        ROS_WARN("Initial roadmap: %lu vertices, %lu edges in %.2f s "
+                 "(%lu edge checks, %.1f%% valid; sampling %.2f s).",
+                 graph_.getNumVertices(), graph_.getNumEdges(), initial_roadmap_seconds_,
+                 edge_checks, edge_checks ? 100.0 * edges_added / edge_checks : 0.0,
+                 sample_seconds);
+        graph_.countConnectedComponents(5);
+        return true;
+    }
+
+    /**
      * @brief The roadmap search proper, from an explicit start configuration.
+     *
+     * Grows the initial roadmap first when prm/initial_roadmap_size asks for one;
+     * see buildInitialRoadmap().
      */
     bool planFrom(std::vector<double> start_joint_values) {
-        
+
         if (start_joint_values.empty()) { ROS_ERROR("Start joint values not set!"); return false; }
-	
+
+        if (!buildInitialRoadmap(false)) return false;
+
         // 1. Add Start Configuration
         root_id_ = addState(start_joint_values);
         checked_vertices_.clear();
@@ -268,6 +450,10 @@ public:
     /**
      * @brief Grows the roadmap until every target is seen by enough reachable vertices.
      *
+     * When prm/initial_roadmap_size is set, the roadmap is first grown to that size
+     * (buildInitialRoadmap()); the scan below then credits those vertices like any
+     * other.
+     *
      * Begins by asking what the roadmap ALREADY answers: a roadmap that survived
      * earlier queries may hold vertices that see these targets, and finding them costs
      * a scan rather than a search. Then alternates between sampling a goal for a target
@@ -280,6 +466,13 @@ public:
      */
     bool planCoverage() override {
         if (!beginCoverageRun()) return false;
+
+        // Before the start is connected or any target considered. AFTER
+        // beginCoverageRun(), for two reasons: it fixes the locality centre that
+        // sampleLocalUniform() reads, and it has already emptied every target's
+        // goal list -- so if the build fails, the tour layer sees targets with
+        // no goals and refuses the instance rather than touring stale results.
+        if (!buildInitialRoadmap(true)) return false;
 
         // Restricted to the arm, VisualIK cannot move the base, so a snapped
         // configuration inherits the base of the vertex it snapped from. Restored when

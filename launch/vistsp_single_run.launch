@@ -43,6 +43,9 @@
   <arg name="farthest" default="true"/>
   <arg name="cheapest" default="true"/>
   <arg name="fix_base_on_ik" default="false"/>
+  <!-- VisPRM only: vertices of the batch roadmap grown before any target is
+       considered (planner/prm/initial_roadmap_size). 0 = off. -->
+  <arg name="initial_roadmap" default="0"/>
   <!-- The GTSP construction trace on stderr: the cluster -> target legend, every
        selection step of every insertion rule, and each rule's tour as a sequence
        of targets. DEFAULT TRUE HERE and false in the node, because this launch
@@ -87,6 +90,7 @@
                 file="$(find visual_based_planning)/config/planner_config.yaml"/>
       <!-- Loaded after the YAML so these win over the file's values. -->
       <param name="planner/fix_base_on_ik"                value="$(arg fix_base_on_ik)"/>
+      <param name="planner/prm/initial_roadmap_size"      value="$(arg initial_roadmap)"/>
       <param name="planner/vistsp/base_locality_radius"   value="$(arg base_locality)"/>
       <param name="planner/vistsp/coverage"               value="$(arg coverage)"/>
       <param name="planner/vistsp/use_two_opt"            value="$(arg two_opt)"/>

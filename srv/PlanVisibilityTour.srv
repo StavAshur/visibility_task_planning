@@ -46,6 +46,12 @@ int32 best
 # per distinct goal vertex and is expected to dominate gtsp_seconds by orders of
 # magnitude; these fields are what test that rather than assuming it. Populated
 # even on failure, up to the phase that failed.
+#
+# roadmap_seconds is VisPRM's initial batch roadmap (planner/prm/initial_roadmap_size),
+# grown before any target is considered: zero when that phase is off, when the
+# persistent roadmap was already big enough, and for VisRRT. coverage_seconds
+# EXCLUDES it, so the one-time roadmap cost does not pollute the per-query numbers.
+float64 roadmap_seconds
 float64 coverage_seconds
 float64 instance_seconds
 float64 gtsp_seconds
