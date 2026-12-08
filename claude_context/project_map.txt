@@ -1,6 +1,16 @@
 PROJECT MAP
 ===========
-Last updated: 2026-11-18, latest (VI-TREE FILES AND DISTANCE-MATRIX CSV:
+Last updated: 2026-12-08 (INITIAL-ROADMAP FILES + LAUNCH/PARAM FIXES: VisPRM's
+              initial batch roadmap -- and ONLY it, never goals -- can be saved
+              and loaded: new data_structures/RoadmapFile.h (binary format with
+              a scenario record), VisPRMPlanner::{save,load}InitialRoadmap(),
+              params planner/prm/initial_roadmap_{save,load}_file, launch args
+              roadmap_save/roadmap_load. Also: readme.txt rewritten as a
+              VisTSP-only runbook (old one kept as old_readme.txt); file-path
+              params read through readFilePathParam() (a bool such as
+              vi_tree_save:=true used to become "" silently); the single-run
+              launch's initial_roadmap arg no longer overrides the YAML with 0.)
+Previous update: 2026-11-18, latest (VI-TREE FILES AND DISTANCE-MATRIX CSV:
               VisibilityIntegrity::save()/load() persist the built tree in a
               binary file that records the scenario it was built for; load()
               refuses any file whose scenario differs. Configured by
@@ -193,7 +203,8 @@ DIRECTORY TREE
     CLAUDE.md                    standing instructions (DO NOT EDIT)
     CMakeLists.txt
     package.xml
-    readme.txt                   operational runbook (robot bring-up etc.)
+    readme.txt                   VisTSP runbook (experiments, 2D harness, where to change things)
+    old_readme.txt               general runbook (robot bring-up, SSH, ZED, OMPL history)
     planner_experiments_results.txt   (tracked; currently DELETED in working tree)
     claude_context/              paper sections + VisTSP notes + GTSP sources
                                  and plan + this map
@@ -211,6 +222,7 @@ DIRECTORY TREE
         data_structures/  VisibilityOracle.h  VisibilityOracleGPU.h
                           VisibilityIntegrity.h  VisibilityRoadmap.h
                           Graph.h  NearestNeighbor.h  nanoflann.hpp
+                          RoadmapFile.h
     launch/                      visual_planner.launch  visual_ik_client.launch
                                  visual_planning_tour.launch
                                  vistsp_experiments.launch
@@ -253,10 +265,28 @@ package.xml
     not all declared here.
 
 readme.txt
-  Role: The operational runbook. Not algorithm documentation -- this is how to
-    actually run the system.
-  Significance: Highest-value file for reproducing an experiment or a hardware
-    run; also records irreversible edits made to files OUTSIDE this repo.
+  Role: The VisTSP runbook (rewritten 2026-12-08). Devoted ONLY to the TSP part:
+    copy-paste commands and where to make changes. Everything else moved to
+    old_readme.txt.
+  Contents, by section:
+    - Code pointers (GTSP.h, LocalVisTSP.h, vistsp_experiment_runner.cpp,
+      visual_planning_tour_client.cpp, 2d_tsp_testing/).
+    - Setup: distrobox enter + source; catkin_make after C++/.srv changes.
+    - Running VisTSP: vistsp_single_run.launch with its useful args (incl. the
+      VI-tree save/load debugging loop); vistsp_experiments_full.launch
+      benchmark and the warm-planner re-run of vistsp_experiments.launch.
+    - Where to change things: environment (scene_config + matching
+      sampling_regions_file), planner_config.yaml keys relevant to tours (and
+      that single-run launch args override them), the benchmark's MethodConfig
+      list, start_state, new heuristics in GTSP.h.
+    - 2D TSP testing: build, run, summarize, plot (host only), config keys,
+      envs, adding a solver, rerunning a seed. Points to 2d_tsp_testing/USAGE.txt.
+
+old_readme.txt
+  Role: The previous readme.txt, renamed by Stav on 2026-12-08 (content unchanged
+    apart from a "5.6 single run" note). The general operational runbook.
+  Significance: Highest-value file for a hardware run; also records irreversible
+    edits made to files OUTSIDE this repo.
   Contents, by section:
     - SSH access to the robot (192.168.131.1, user administrator), scp usage,
       /etc/hosts entry for cpr-a200-0738, distrobox ping-permission workaround.
@@ -314,6 +344,11 @@ config/planner_config.yaml
     k_neighbors, limit_diameter_factor, save_file, load_file (2026-11-18; VI-tree
     persistence, "" = off; a load_file that cannot be opened stops the node at
     start-up)}; vistsp.distance_matrix_file (2026-11-18; "" = off).
+    All three file paths are read through visual_planning_node.cpp's
+    readFilePathParam() (2026-12-08), which stops the node if the value is not a
+    STRING: roslaunch stores value="true" as a bool, and param<std::string>()
+    used to turn that silently into "" (vi_tree_save:=true saved nothing).
+    vistsp_single_run.launch also sets type="str" on these three params.
   Gotcha: the three algorithm switches are ALSO read from the GLOBAL namespace at
     every service call (see visual_planning_node.cpp::updatePlannerParams), which
     is how experiment_runner overrides them at runtime.
@@ -952,6 +987,16 @@ planners/VisPRMPlanner.h  (~390 lines)
     VisibilityPlannerBase::initial_roadmap_seconds_ (getInitialRoadmapSeconds())
     and prints vertex/edge counts, edge-check validity rate and the largest
     connected components.
+    Initial-roadmap FILES (2026-12-08; prm.initial_roadmap_{save,load}_file).
+    With a load file, buildInitialRoadmap() calls loadInitialRoadmap() INSTEAD
+    of the three phases: readRoadmapFile() (all-or-nothing, scenario-checked),
+    then vertices with FK, one addPoints(), edges with weights RECOMPUTED by
+    distance(). With a save file, saveInitialRoadmap() writes the graph right
+    after a build that started from EMPTY (a top-up is not saved, with an
+    error), so the file is the initial roadmap alone; goals are found by every
+    query as usual. currentRoadmapScenario() assembles the record. Refused for
+    locality-confined builds; a load into a non-empty roadmap or a refused file
+    fails the query -- no fallback to building.
   Known quirk (found 2026-11-18, NOT changed): the expansion and goal loops call
     addState() -- which indexes the vertex -- BEFORE connectToGraph(), so kNearest
     returns the vertex itself first and connectToGraph skips it: every such
@@ -1470,6 +1515,19 @@ data_structures/NearestNeighbor.h
     addPoints(batch) (2026-11-18) appends many points and rebuilds ONCE; used by
     VisPRMPlanner::buildInitialRoadmap(). The incremental loops still use
     addPoint().
+
+data_structures/RoadmapFile.h  (2026-12-08)
+  Role: On-disk format of VisPRM's INITIAL batch roadmap. Plain data only
+    (RoadmapScenario, RoadmapData of configs + unordered edge pairs); knows
+    nothing of GraphManager -- VisPRMPlanner converts.
+  Contents: writeRoadmapFile() / readRoadmapFile(). Native-endian binary:
+    magic "PRMINIT\x01", version, scenario record, configurations, edges, end
+    marker. The record holds group name, DOF, workspace bounds, obstacle boxes
+    (sorted), resolution, edge_validation_method, num_neighbors and vertex
+    count; readRoadmapFile() refuses any difference, naming each one, and also
+    refuses a vertex count different from the current initial_roadmap_size.
+    NOT recorded: the robot model (URDF/SRDF, padding, ACM). FK poses and edge
+    weights are not stored; the planner recomputes them on load.
 
 data_structures/nanoflann.hpp
   Role: Vendored third-party header (nanoflann kd-tree). Do not edit.

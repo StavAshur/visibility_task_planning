@@ -85,6 +85,12 @@ namespace visual_planner {
         /// Must lie in [0, max_size]; visual_planning_node refuses to start
         /// otherwise.
         int initial_roadmap_size = 0;
+        /// Initial-roadmap persistence (data_structures/RoadmapFile.h). Save
+        /// writes the roadmap right after a build from empty; load replaces the
+        /// build. Only the initial roadmap -- never goals or later vertices.
+        /// "" = off. Both require initial_roadmap_size > 0; the node checks.
+        std::string initial_roadmap_save_file;
+        std::string initial_roadmap_load_file;
     };
 
     struct VisibilityIntegrityParams {

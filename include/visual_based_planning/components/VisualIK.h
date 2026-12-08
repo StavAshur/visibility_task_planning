@@ -191,10 +191,10 @@ public:
         a = a_orig + t_start * u;
         b = a_orig + t_end * u;
 
-        ROS_INFO("After intersection: h=%f, theta=%f \n Segment is a=(%f,%f,%f) b=(%f,%f,%f)",
-                 h, theta,
-                 a.x(), a.y(), a.z(),
-                 b.x(), b.y(), b.z());
+        // ROS_INFO("After intersection: h=%f, theta=%f \n Segment is a=(%f,%f,%f) b=(%f,%f,%f)",
+        //          h, theta,
+        //          a.x(), a.y(), a.z(),
+        //          b.x(), b.y(), b.z());
 
 
 

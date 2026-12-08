@@ -5,6 +5,7 @@
 #include <utility>
 
 #include "VisibilityPlannerBase.h"
+#include "../data_structures/RoadmapFile.h"
 
 namespace visual_planner {
 
@@ -112,9 +113,23 @@ protected:
      *        expansion. A local run therefore fills its disk -- but the target
      *        counts every vertex the roadmap holds, wherever it stands.
      *
-     * @return false, after logging why, only if too few valid configurations
-     *         could be sampled (100 attempts per vertex wanted). The roadmap is
-     *         then unchanged. true when the phase is off or already satisfied.
+     * SAVE AND LOAD (2026-12-08; prm/initial_roadmap_{save,load}_file, format
+     * in data_structures/RoadmapFile.h). A load file REPLACES the three phases
+     * above: the roadmap is read, indexed once, and its edge weights recomputed
+     * -- no sampling and no edge validation. A save file is written right after
+     * a build that started from an EMPTY roadmap, so it holds the initial
+     * roadmap and nothing else; goals are never in it and are still found by
+     * the query. Both are refused for a locality-confined build (a local run's
+     * disk moves with its start, so one file cannot serve them), a load is
+     * refused into a non-empty roadmap, and a load that fails -- missing file,
+     * different scenario, corrupt -- fails the query; it never falls back to
+     * building.
+     *
+     * @return false, after logging why, if too few valid configurations could
+     *         be sampled (100 attempts per vertex wanted) or a requested load
+     *         failed. The roadmap is then unchanged. true when the phase is off
+     *         or already satisfied. A failed SAVE is logged and does not fail
+     *         the query: the roadmap just built is fine, only the file is missing.
      */
     bool buildInitialRoadmap(bool respect_locality) {
         initial_roadmap_seconds_ = 0.0;
@@ -126,6 +141,25 @@ protected:
             ROS_INFO("Initial roadmap: already holds %lu vertices (target %lu); nothing to build.",
                      existing, target);
             return true;
+        }
+
+        const std::string& load_file = prm_params_.initial_roadmap_load_file;
+        const std::string& save_file = prm_params_.initial_roadmap_save_file;
+        if ((!load_file.empty() || !save_file.empty()) && respect_locality && locality_.enabled) {
+            ROS_ERROR("Initial roadmap: saving/loading is not supported for a LOCAL run "
+                      "(base_locality_radius > 0): its sampling disk moves with the start. "
+                      "Clear prm/initial_roadmap_{save,load}_file or run globally. This "
+                      "query FAILS.");
+            return false;
+        }
+        if (!load_file.empty()) {
+            if (existing != 0) {
+                ROS_ERROR("Initial roadmap: cannot load %s into a roadmap that already holds "
+                          "%lu vertices (target %lu). This query FAILS.",
+                          load_file.c_str(), existing, target);
+                return false;
+            }
+            return loadInitialRoadmap(load_file);
         }
 
         const ros::WallTime t_begin = ros::WallTime::now();
@@ -218,6 +252,115 @@ protected:
                  graph_.getNumVertices(), graph_.getNumEdges(), initial_roadmap_seconds_,
                  edge_checks, edge_checks ? 100.0 * edges_added / edge_checks : 0.0,
                  sample_seconds);
+        graph_.countConnectedComponents(5);
+
+        if (!save_file.empty()) {
+            if (existing == 0) {
+                saveInitialRoadmap(save_file);
+            } else {
+                ROS_ERROR("Initial roadmap: NOT saved to %s -- this build topped up a roadmap "
+                          "that already held %lu vertices from earlier queries, so the file "
+                          "would not be the initial roadmap alone.",
+                          save_file.c_str(), existing);
+            }
+        }
+        return true;
+    }
+
+    /**
+     * @brief The scenario record of THIS run, for RoadmapFile.h. Everything the
+     *        validity of the stored edges depends on that can be checked.
+     */
+    RoadmapScenario currentRoadmapScenario() const {
+        RoadmapScenario sc;
+        sc.group_name = ctx_->group_name_;
+        sc.dof = static_cast<uint32_t>(ctx_->getCurrentJoints().size());
+        sc.workspace_bounds = ctx_->workspace_bounds_;
+        sc.obstacles = ctx_->obstacle_boxes_;
+        sc.resolution = ctx_->resolution_;
+        sc.edge_validation_method = static_cast<int32_t>(prm_params_.edge_validation_method);
+        sc.num_neighbors = prm_params_.num_neighbors;
+        sc.num_vertices = static_cast<uint64_t>(prm_params_.initial_roadmap_size);
+        return sc;
+    }
+
+    /**
+     * @brief Writes the whole current graph to `path` as the initial roadmap.
+     *
+     * Called only right after a build from empty, when the graph holds the
+     * initial roadmap and nothing else. GraphManager::addEdge() stores every
+     * edge twice (u-v and v-u), so each unordered pair is written once.
+     */
+    void saveInitialRoadmap(const std::string& path) {
+        const ros::WallTime t0 = ros::WallTime::now();
+        RoadmapData data;
+        const size_t n = graph_.getNumVertices();
+        data.configs.reserve(n);
+        for (size_t v = 0; v < n; ++v) data.configs.push_back(graph_.getVertexConfig(v));
+
+        std::unordered_set<uint64_t> seen;
+        auto e_range = boost::edges(graph_.G_);
+        for (auto it = e_range.first; it != e_range.second; ++it) {
+            uint32_t a = static_cast<uint32_t>(boost::source(*it, graph_.G_));
+            uint32_t b = static_cast<uint32_t>(boost::target(*it, graph_.G_));
+            if (a > b) std::swap(a, b);
+            if (seen.insert((static_cast<uint64_t>(a) << 32) | b).second)
+                data.edges.emplace_back(a, b);
+        }
+
+        RoadmapScenario sc = currentRoadmapScenario();
+        sc.num_vertices = n;
+        if (n > 0) sc.dof = static_cast<uint32_t>(data.configs.front().size());
+        std::string error;
+        if (!writeRoadmapFile(path, sc, data, error)) {
+            ROS_ERROR("Initial roadmap: NOT saved: %s.", error.c_str());
+            return;
+        }
+        ROS_WARN("Initial roadmap: saved to %s (%lu vertices, %lu edges, %.2f s).",
+                 path.c_str(), n, data.edges.size(), (ros::WallTime::now() - t0).toSec());
+    }
+
+    /**
+     * @brief Replaces the (empty) roadmap with the initial roadmap in `path`.
+     *
+     * The file is read and checked completely first (readRoadmapFile() is
+     * all-or-nothing), so a refused file leaves the graph empty. Then: every
+     * vertex is added with its forward kinematics, indexed in ONE
+     * NearestNeighbor::addPoints() call, and every edge added with its weight
+     * recomputed by distance(). The time taken is reported as the initial
+     * roadmap time.
+     *
+     * @return false, after logging every reason, if the file cannot be used.
+     */
+    bool loadInitialRoadmap(const std::string& path) {
+        const ros::WallTime t0 = ros::WallTime::now();
+        RoadmapData data;
+        std::string error;
+        if (!readRoadmapFile(path, currentRoadmapScenario(), data, error)) {
+            ROS_ERROR("Initial roadmap: cannot use the saved roadmap. %s\nThis query FAILS "
+                      "(no fallback to building: clear prm/initial_roadmap_load_file to build).",
+                      error.c_str());
+            return false;
+        }
+
+        std::vector<std::pair<std::vector<double>, VertexDesc>> batch;
+        batch.reserve(data.configs.size());
+        for (const auto& q : data.configs) {
+            const VertexDesc v = graph_.addVertex(q, solveFK(q));
+            batch.emplace_back(q, v);
+        }
+        nn_.addPoints(batch);
+        batch.clear();
+        for (const auto& e : data.edges) {
+            graph_.addEdge(e.first, e.second,
+                           distance(data.configs[e.first], data.configs[e.second]));
+        }
+
+        initial_roadmap_seconds_ = (ros::WallTime::now() - t0).toSec();
+        ROS_WARN("Initial roadmap: LOADED from %s: %lu vertices, %lu edges in %.2f s "
+                 "(no sampling or edge checks; goals are still searched for).",
+                 path.c_str(), data.configs.size(), data.edges.size(),
+                 initial_roadmap_seconds_);
         graph_.countConnectedComponents(5);
         return true;
     }

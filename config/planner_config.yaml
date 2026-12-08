@@ -13,7 +13,7 @@ planner:
   # failure that showed up as "edge invalid" in the coverage tally. A base-locality
   # radius > 0 pins the base anyway, independently of this.
   fix_base_on_ik: false
-  use_visibility_integrity: false
+  use_visibility_integrity: true
   # Weight each joint's contribution to the distance between two configurations,
   # per include/visual_based_planning/common/JointMetric.h: prismatic joints and
   # early joints count for more, so a metre of base travel outweighs a radian of
@@ -61,7 +61,7 @@ planner:
 
   # # PRM Specific Parameters
   prm:
-    num_neighbors: 10
+    num_neighbors: 7
     num_samples: 50
     max_goals: 10
     # 0 = LINEAR, 1 = BINARY_SEARCH
@@ -75,7 +75,19 @@ planner:
     # big is left alone, so in practice the first query pays and later ones do
     # not. 0 = off (the behaviour before 2026-11-18). Must be <= max_size.
     # Read once at node start-up. VisRRT ignores it.
-    initial_roadmap_size: 0
+    initial_roadmap_size: 20000
+    # Initial-roadmap persistence (data_structures/RoadmapFile.h). ONLY the batch
+    # roadmap above -- never goals or anything a query adds -- so goals are still
+    # searched for on every run.
+    #   save_file: written right after a build from empty (overwritten). "" = off.
+    #   load_file: loaded INSTEAD of building. "" = build. The file records the
+    #     scenario (group, workspace bounds, obstacles, resolution, edge method,
+    #     num_neighbors, vertex count = initial_roadmap_size); one that differs,
+    #     is missing or is corrupt FAILS the query, never a silent rebuild.
+    # Both need initial_roadmap_size > 0, and global runs only (base_locality 0).
+    # Relative paths resolve against the node's working directory (~/.ros).
+    initial_roadmap_save_file: ""
+    initial_roadmap_load_file: ""
 
   visibility_integrity_params:
     num_samples: 1200

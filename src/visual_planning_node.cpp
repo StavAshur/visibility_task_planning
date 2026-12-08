@@ -211,6 +211,37 @@ public:
                      "considering any target.", prm.initial_roadmap_size);
         }
 
+        // Initial-roadmap persistence (data_structures/RoadmapFile.h). Only the
+        // batch roadmap is saved/loaded -- goals are always searched for. Both
+        // are meaningless without an initial roadmap, so setting one with
+        // initial_roadmap_size 0 is refused rather than ignored, as is a load
+        // file that cannot be opened (the scenario check happens on the first
+        // query, when the scene is known).
+        prm.initial_roadmap_save_file = readFilePathParam("planner/prm/initial_roadmap_save_file");
+        prm.initial_roadmap_load_file = readFilePathParam("planner/prm/initial_roadmap_load_file");
+        if ((!prm.initial_roadmap_save_file.empty() || !prm.initial_roadmap_load_file.empty()) &&
+            prm.initial_roadmap_size == 0) {
+            ROS_FATAL("planner/prm/initial_roadmap_save_file or _load_file is set, but "
+                      "planner/prm/initial_roadmap_size is 0, so there is no initial roadmap "
+                      "to save or load.");
+            throw std::runtime_error("initial roadmap file set with initial_roadmap_size 0");
+        }
+        if (!prm.initial_roadmap_load_file.empty() &&
+            !std::ifstream(prm.initial_roadmap_load_file).good()) {
+            ROS_FATAL("planner/prm/initial_roadmap_load_file is '%s', which cannot be opened.",
+                      prm.initial_roadmap_load_file.c_str());
+            throw std::runtime_error("initial roadmap load_file cannot be opened: " +
+                                     prm.initial_roadmap_load_file);
+        }
+        if (!prm.initial_roadmap_load_file.empty()) {
+            ROS_WARN("VisPRM initial roadmap will be LOADED from %s instead of built%s.",
+                     prm.initial_roadmap_load_file.c_str(),
+                     prm.initial_roadmap_save_file.empty() ? "" : " (save file unused while loading)");
+        } else if (!prm.initial_roadmap_save_file.empty()) {
+            ROS_WARN("VisPRM initial roadmap will be built and SAVED to %s.",
+                     prm.initial_roadmap_save_file.c_str());
+        }
+
         prm_params_ = prm;
 
         visual_planner::VisibilityToolParams vt_params; // Initialized with defaults from Types.h
@@ -259,9 +290,10 @@ public:
         // resolve against the node's working directory, normally ~/.ros. A load
         // file that does not exist is refused here, at start-up, rather than on
         // the first request minutes later.
-        std::string vi_save_file, vi_load_file;
-        pnh_.param<std::string>("planner/visibility_integrity_params/save_file", vi_save_file, "");
-        pnh_.param<std::string>("planner/visibility_integrity_params/load_file", vi_load_file, "");
+        const std::string vi_save_file =
+            readFilePathParam("planner/visibility_integrity_params/save_file");
+        const std::string vi_load_file =
+            readFilePathParam("planner/visibility_integrity_params/load_file");
         if (!vi_load_file.empty() && !std::ifstream(vi_load_file).good()) {
             ROS_FATAL("planner/visibility_integrity_params/load_file is '%s', which cannot be "
                       "opened.", vi_load_file.c_str());
@@ -279,6 +311,32 @@ public:
     }
 
     /**
+     * @brief Reads a file-path parameter, refusing any value that is not a string.
+     *
+     * ros::NodeHandle::param<std::string>() silently returns its default when
+     * the parameter exists with another type. roslaunch stores value="true",
+     * "false" or "1" as a bool/int unless the <param> says type="str", so
+     * `vi_tree_save:=true` used to arrive as a bool, be read as "" (= off), and
+     * the VI-tree was neither saved nor loaded without a word. A missing
+     * parameter is still "" (= off); a present non-string one is an error.
+     *
+     * @param key Private parameter name, e.g. "planner/vistsp/distance_matrix_file".
+     * @return The path, or "" if the parameter is not set.
+     * @throws std::runtime_error if the parameter is set to a non-string value.
+     */
+    std::string readFilePathParam(const std::string& key) {
+        XmlRpc::XmlRpcValue value;
+        if (!pnh_.getParam(key, value)) return std::string();
+        if (value.getType() != XmlRpc::XmlRpcValue::TypeString) {
+            ROS_FATAL("%s must be a FILE PATH (string), but was set to %s. Pass a file "
+                      "name, e.g. vi_tree_save:=vi.bin; \"\" turns it off.",
+                      pnh_.resolveName(key).c_str(), value.toXml().c_str());
+            throw std::runtime_error(key + " is not a string");
+        }
+        return static_cast<std::string>(value);
+    }
+
+    /**
      * @brief Loads the planner/vistsp parameters, the VisTSP tour knobs.
      *
      * Called from loadStaticConfig() and again at the start of every tour
@@ -293,8 +351,7 @@ public:
         pnh_.param("planner/vistsp/use_cheapest_insertion", vistsp_use_cheapest_, true);
         pnh_.param("planner/vistsp/use_two_opt",            vistsp_use_two_opt_,  true);
         pnh_.param("planner/vistsp/trace",                  vistsp_trace_,        false);
-        pnh_.param<std::string>("planner/vistsp/distance_matrix_file",
-                                vistsp_distance_matrix_file_, "");
+        vistsp_distance_matrix_file_ = readFilePathParam("planner/vistsp/distance_matrix_file");
         pnh_.param("planner/vistsp/coverage",               vistsp_coverage_,     1);
         pnh_.param("planner/vistsp/base_locality_radius",
                    vistsp_base_locality_radius_, 0.0);

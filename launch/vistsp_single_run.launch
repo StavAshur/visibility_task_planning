@@ -44,8 +44,15 @@
   <arg name="cheapest" default="true"/>
   <arg name="fix_base_on_ik" default="false"/>
   <!-- VisPRM only: vertices of the batch roadmap grown before any target is
-       considered (planner/prm/initial_roadmap_size). 0 = off. -->
-  <arg name="initial_roadmap" default="0"/>
+       considered (planner/prm/initial_roadmap_size). 0 = off. Left empty, the
+       parameter is NOT set here and planner_config.yaml's value applies; a
+       default of 0 used to override the YAML on every single run. -->
+  <arg name="initial_roadmap" default=""/>
+  <!-- Save / load ONLY that initial roadmap (planner/prm/initial_roadmap_{save,load}_file);
+       goals are still searched for. File names, e.g. roadmap_save:=prm.bin. Left
+       empty, the YAML's value applies. -->
+  <arg name="roadmap_save" default=""/>
+  <arg name="roadmap_load" default=""/>
   <!-- VI-tree persistence: save after building, or load instead of building
        (planner/visibility_integrity_params/{save,load}_file). "" = off. A load
        file built for a different scenario is refused with an error. -->
@@ -97,10 +104,15 @@
                 file="$(find visual_based_planning)/config/planner_config.yaml"/>
       <!-- Loaded after the YAML so these win over the file's values. -->
       <param name="planner/fix_base_on_ik"                value="$(arg fix_base_on_ik)"/>
-      <param name="planner/prm/initial_roadmap_size"      value="$(arg initial_roadmap)"/>
-      <param name="planner/visibility_integrity_params/save_file" value="$(arg vi_tree_save)"/>
-      <param name="planner/visibility_integrity_params/load_file" value="$(arg vi_tree_load)"/>
-      <param name="planner/vistsp/distance_matrix_file"   value="$(arg distance_matrix_file)"/>
+      <param name="planner/prm/initial_roadmap_size"      value="$(arg initial_roadmap)"
+             type="int" if="$(eval initial_roadmap != '')"/>
+      <param name="planner/prm/initial_roadmap_save_file" value="$(arg roadmap_save)"
+             type="str" if="$(eval roadmap_save != '')"/>
+      <param name="planner/prm/initial_roadmap_load_file" value="$(arg roadmap_load)"
+             type="str" if="$(eval roadmap_load != '')"/>
+      <param name="planner/visibility_integrity_params/save_file" value="$(arg vi_tree_save)" type="str"/>
+      <param name="planner/visibility_integrity_params/load_file" value="$(arg vi_tree_load)" type="str"/>
+      <param name="planner/vistsp/distance_matrix_file"   value="$(arg distance_matrix_file)" type="str"/>
       <param name="planner/vistsp/base_locality_radius"   value="$(arg base_locality)"/>
       <param name="planner/vistsp/coverage"               value="$(arg coverage)"/>
       <param name="planner/vistsp/use_two_opt"            value="$(arg two_opt)"/>

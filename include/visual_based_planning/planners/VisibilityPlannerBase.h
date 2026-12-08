@@ -608,8 +608,8 @@ public:
                      locality_.ik_group.c_str());
         }
 
-        ROS_INFO("Coverage query: %lu targets, %d configuration(s) required per target.",
-                 targets_.size(), coverage_k_);
+        // ROS_INFO("Coverage query: %lu targets, %d configuration(s) required per target.",
+        //          targets_.size(), coverage_k_);
 
         // The targets as the PLANNER holds them, in the planning frame. Printed so a
         // run can be checked against what the client published as markers: same
@@ -619,11 +619,11 @@ public:
         const std::string frame = ctx_->planning_scene_
                                 ? ctx_->planning_scene_->getPlanningFrame()
                                 : std::string("<no scene>");
-        for (size_t t = 0; t < targets_.size(); ++t) {
-            ROS_INFO("  target %lu: center (%.4f, %.4f, %.4f), radius %.4f  [frame %s]",
-                     t, targets_[t].center.x(), targets_[t].center.y(),
-                     targets_[t].center.z(), targets_[t].radius, frame.c_str());
-        }
+        // for (size_t t = 0; t < targets_.size(); ++t) {
+        //     ROS_INFO("  target %lu: center (%.4f, %.4f, %.4f), radius %.4f  [frame %s]",
+        //              t, targets_[t].center.x(), targets_[t].center.y(),
+        //              targets_[t].center.z(), targets_[t].radius, frame.c_str());
+        // }
 
         reportUnseeableTargets();
         return true;
@@ -649,15 +649,15 @@ public:
             return;
         }
 
-        for (size_t t = 0; t < targets_.size(); ++t) {
-            if (regions.per_target[t].empty()) {
-                ROS_WARN("Coverage query: NO workspace region sees a %.2f fraction of target %lu "
-                         "(centre %.2f, %.2f, %.2f; radius %.2f). It cannot be covered.",
-                         ctx_->visibility_threshold_, t,
-                         targets_[t].center.x(), targets_[t].center.y(), targets_[t].center.z(),
-                         targets_[t].radius);
-            }
-        }
+        // for (size_t t = 0; t < targets_.size(); ++t) {
+        //     if (regions.per_target[t].empty()) {
+        //         ROS_WARN("Coverage query: NO workspace region sees a %.2f fraction of target %lu "
+        //                  "(centre %.2f, %.2f, %.2f; radius %.2f). It cannot be covered.",
+        //                  ctx_->visibility_threshold_, t,
+        //                  targets_[t].center.x(), targets_[t].center.y(), targets_[t].center.z(),
+        //                  targets_[t].radius);
+        //     }
+        // }
     }
 
     /**
@@ -698,8 +698,8 @@ public:
         }
 
         goals.push_back(v);
-        ROS_INFO("Coverage query: target %lu now has %lu candidate configuration(s).",
-                 t, goals.size());
+        // ROS_INFO("Coverage query: target %lu now has %lu candidate configuration(s).",
+        //          t, goals.size());
         return true;
     }
 
@@ -773,10 +773,10 @@ public:
                 ctx_->vis_oracle_->checkBallBeamVisibility(pose, target.center, target.radius);
             if (direct_fraction > ctx_->visibility_threshold_) {
                 ++coverage_dbg_.direct_hits;
-                ROS_INFO("Coverage: vertex %ld ALREADY LOOKS AT target %lu "
-                         "(sees %.2f > %.2f).",
-                         static_cast<long>(v), t, direct_fraction,
-                         ctx_->visibility_threshold_);
+                // ROS_INFO("Coverage: vertex %ld ALREADY LOOKS AT target %lu "
+                //          "(sees %.2f > %.2f).",
+                //          static_cast<long>(v), t, direct_fraction,
+                //          ctx_->visibility_threshold_);
                 if (creditTarget(t, v, q)) credited++;
                 else ++coverage_dbg_.credit_rejected;
                 continue;
@@ -799,16 +799,16 @@ public:
             // would work, and everything after this point is about whether the arm can
             // be brought to that look.
             ++coverage_dbg_.position_hits;
-            ROS_INFO("Coverage: vertex %ld POSITION SEES target %lu from "
-                     "(%.2f, %.2f, %.2f) - sees %.2f > %.2f; trying VisualIK.",
-                     static_cast<long>(v), t, position.x(), position.y(), position.z(),
-                     position_fraction, ctx_->visibility_threshold_);
+            // ROS_INFO("Coverage: vertex %ld POSITION SEES target %lu from "
+            //          "(%.2f, %.2f, %.2f) - sees %.2f > %.2f; trying VisualIK.",
+            //          static_cast<long>(v), t, position.x(), position.y(), position.z(),
+            //          position_fraction, ctx_->visibility_threshold_);
 
             Eigen::Matrix3d look_at = ctx_->sampler_->computeLookAtRotation(position, target.center);
             std::vector<double> q_snapped;
             if (!ctx_->vis_ik_->solveVisualIK(q, target, look_at, q_snapped)) {
                 ++coverage_dbg_.ik_failures;
-                ROS_INFO("  target %lu: VisualIK found no configuration at that position.", t);
+                // ROS_INFO("  target %lu: VisualIK found no configuration at that position.", t);
                 continue;
             }
 
@@ -821,8 +821,8 @@ public:
                 ctx_->vis_oracle_->checkBallBeamVisibility(q_snapped, target.center, target.radius);
             if (snapped_fraction <= ctx_->visibility_threshold_) {
                 ++coverage_dbg_.snap_unseen;
-                ROS_INFO("  target %lu: snapped configuration sees only %.2f (needs > %.2f).",
-                         t, snapped_fraction, ctx_->visibility_threshold_);
+                // ROS_INFO("  target %lu: snapped configuration sees only %.2f (needs > %.2f).",
+                //          t, snapped_fraction, ctx_->visibility_threshold_);
                 continue;
             }
 
@@ -831,7 +831,7 @@ public:
             // a silently violated constraint.
             if (!inLocality(q_snapped)) {
                 ++coverage_dbg_.snap_outside;
-                ROS_INFO("  target %lu: snapped configuration left the locality disk.", t);
+                // ROS_INFO("  target %lu: snapped configuration left the locality disk.", t);
                 continue;
             }
 
@@ -844,9 +844,9 @@ public:
                 // line - through whatever is in the way.
                 const double base_shift =
                     (ctx_->basePosition(q_snapped) - ctx_->basePosition(q)).norm();
-                ROS_INFO("  target %lu: no valid edge from the vertex to its snap "
-                         "(base moved %.2f m, joint distance %.2f).",
-                         t, base_shift, distance(q, q_snapped));
+                // ROS_INFO("  target %lu: no valid edge from the vertex to its snap "
+                //          "(base moved %.2f m, joint distance %.2f).",
+                //          t, base_shift, distance(q, q_snapped));
                 continue;
             }
 
@@ -858,8 +858,8 @@ public:
             if (creditTarget(t, g, q_snapped)) {
                 credited++;
                 ++coverage_dbg_.snap_credited;
-                ROS_INFO("  target %lu: SNAPPED and credited (vertex %ld sees %.2f).",
-                         t, static_cast<long>(g), snapped_fraction);
+                // ROS_INFO("  target %lu: SNAPPED and credited (vertex %ld sees %.2f).",
+                //          t, static_cast<long>(g), snapped_fraction);
             } else {
                 ++coverage_dbg_.credit_rejected;
             }
@@ -875,28 +875,28 @@ public:
 
         // Printed first, and on success too: the numbers say how the run got where it
         // got, which is as interesting when a query barely succeeded as when it failed.
-        ROS_WARN("%s: vertices tested %ld (%ld outside the locality disk); "
-                 "already looking at a target %ld; POSITION sees a target %ld, of which "
-                 "IK failed %ld, snap unseen %ld, snap outside disk %ld, edge invalid %ld, "
-                 "credited %ld; candidates turned down as duplicates or too close %ld.",
-                 tag, coverage_dbg_.vertices_tested, coverage_dbg_.locality_skipped,
-                 coverage_dbg_.direct_hits, coverage_dbg_.position_hits,
-                 coverage_dbg_.ik_failures, coverage_dbg_.snap_unseen,
-                 coverage_dbg_.snap_outside, coverage_dbg_.snap_edge_invalid,
-                 coverage_dbg_.snap_credited, coverage_dbg_.credit_rejected);
+        // ROS_WARN("%s: vertices tested %ld (%ld outside the locality disk); "
+        //          "already looking at a target %ld; POSITION sees a target %ld, of which "
+        //          "IK failed %ld, snap unseen %ld, snap outside disk %ld, edge invalid %ld, "
+        //          "credited %ld; candidates turned down as duplicates or too close %ld.",
+        //          tag, coverage_dbg_.vertices_tested, coverage_dbg_.locality_skipped,
+        //          coverage_dbg_.direct_hits, coverage_dbg_.position_hits,
+        //          coverage_dbg_.ik_failures, coverage_dbg_.snap_unseen,
+        //          coverage_dbg_.snap_outside, coverage_dbg_.snap_edge_invalid,
+        //          coverage_dbg_.snap_credited, coverage_dbg_.credit_rejected);
 
         if (coverage_.complete) {
-            ROS_WARN("%s: all %lu targets covered %d time(s) in %.2f seconds.",
-                     tag, targets_.size(), coverage_k_, elapsed);
+            // ROS_WARN("%s: all %lu targets covered %d time(s) in %.2f seconds.",
+            //          tag, targets_.size(), coverage_k_, elapsed);
             return;
         }
 
-        ROS_WARN("%s: incomplete after %.2f seconds.", tag, elapsed);
+        // ROS_WARN("%s: incomplete after %.2f seconds.", tag, elapsed);
         for (size_t t = 0; t < targets_.size(); ++t) {
             if (coverage_.deficit[t] > 0) {
-                ROS_WARN("  target %lu: %lu candidate(s), still short by %d of %d.",
-                         t, coverage_.goals[t].size(),
-                         coverage_.deficit[t], coverage_k_);
+                // ROS_WARN("  target %lu: %lu candidate(s), still short by %d of %d.",
+                //          t, coverage_.goals[t].size(),
+                //          coverage_.deficit[t], coverage_k_);
             }
         }
     }
