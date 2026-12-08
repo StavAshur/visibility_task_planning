@@ -32,39 +32,39 @@
        and setting both is refused rather than silently resolved. -->
   <arg name="targets_yaml" default=""/>
 
-  <!-- How the tour is solved. These are the node's parameters, not the client's:
-       an unset service field would arrive as false and silently disable an
-       algorithm, so they stay parameters. -->
-  <arg name="planner_type" default=""/>
-  <arg name="coverage" default="5"/>
-  <arg name="base_locality" default="0.0"/>
-  <arg name="two_opt" default="true"/>
-  <arg name="nearest" default="true"/>
-  <arg name="farthest" default="true"/>
-  <arg name="cheapest" default="true"/>
-  <arg name="fix_base_on_ik" default="false"/>
-  <!-- VisPRM only: vertices of the batch roadmap grown before any target is
-       considered (planner/prm/initial_roadmap_size). 0 = off. Left empty, the
-       parameter is NOT set here and planner_config.yaml's value applies; a
-       default of 0 used to override the YAML on every single run. -->
-  <arg name="initial_roadmap" default=""/>
-  <!-- Save / load ONLY that initial roadmap (planner/prm/initial_roadmap_{save,load}_file);
-       goals are still searched for. File names, e.g. roadmap_save:=prm.bin. Left
-       empty, the YAML's value applies. -->
-  <arg name="roadmap_save" default=""/>
-  <arg name="roadmap_load" default=""/>
-  <!-- VI-tree persistence: save after building, or load instead of building
-       (planner/visibility_integrity_params/{save,load}_file). "" = off. A load
-       file built for a different scenario is refused with an error. -->
-  <arg name="vi_tree_save" default=""/>
-  <arg name="vi_tree_load" default=""/>
+  <!-- PLANNER PARAMETER OVERRIDES. Every arg below defaults to "" and, when
+       left empty, sets NOTHING: config/planner_config.yaml's value applies.
+       Pass one to override the YAML for this run only. (Until 2026-12-08 these
+       had their own defaults, loaded after the YAML, so editing the YAML had no
+       effect on the single run, e.g. initial_roadmap_size and coverage.)
+       Consequence: "" cannot turn a YAML file path off; edit the YAML for that.
+       These are node parameters, not service fields: an unset service field
+       would arrive as false and silently disable an algorithm. -->
+  <arg name="coverage" default=""/>          <!-- planner/vistsp/coverage -->
+  <arg name="base_locality" default=""/>     <!-- planner/vistsp/base_locality_radius -->
+  <arg name="two_opt" default=""/>           <!-- planner/vistsp/use_two_opt -->
+  <arg name="nearest" default=""/>           <!-- planner/vistsp/use_nearest_insertion -->
+  <arg name="farthest" default=""/>          <!-- planner/vistsp/use_farthest_insertion -->
+  <arg name="cheapest" default=""/>          <!-- planner/vistsp/use_cheapest_insertion -->
+  <!-- The GTSP construction trace on stderr (cluster -> target legend, every
+       selection step of every insertion rule, each rule's tour). -->
+  <arg name="trace" default=""/>             <!-- planner/vistsp/trace -->
   <!-- The tour's distance matrix as CSV, rewritten on every request. -->
-  <arg name="distance_matrix_file" default="$(env HOME)/.ros/vistsp_distance_matrix.csv"/>
-  <!-- The GTSP construction trace on stderr: the cluster -> target legend, every
-       selection step of every insertion rule, and each rule's tour as a sequence
-       of targets. DEFAULT TRUE HERE and false in the node, because this launch
-       file is the one watched run - the benchmark would drown in it. -->
-  <arg name="trace" default="true"/>
+  <arg name="distance_matrix_file" default=""/>  <!-- planner/vistsp/distance_matrix_file -->
+  <arg name="fix_base_on_ik" default=""/>    <!-- planner/fix_base_on_ik -->
+  <!-- VisPRM only: vertices of the batch roadmap grown before any target. -->
+  <arg name="initial_roadmap" default=""/>   <!-- planner/prm/initial_roadmap_size -->
+  <!-- Save / load ONLY that initial roadmap; goals are still searched for.
+       File names, e.g. roadmap_save:=prm.bin (in ~/.ros). -->
+  <arg name="roadmap_save" default=""/>      <!-- planner/prm/initial_roadmap_save_file -->
+  <arg name="roadmap_load" default=""/>      <!-- planner/prm/initial_roadmap_load_file -->
+  <!-- VI-tree: save after building, or load instead of building. File names. -->
+  <arg name="vi_tree_save" default=""/>      <!-- planner/visibility_integrity_params/save_file -->
+  <arg name="vi_tree_load" default=""/>      <!-- planner/visibility_integrity_params/load_file -->
+
+  <!-- Which planner answers the coverage query; "" = planner/mode. Sent in the
+       request by the client, so it never touches the parameter server. -->
+  <arg name="planner_type" default=""/>
 
   <arg name="start_state" default="vertical"/>
   <arg name="execute" default="true"/>
@@ -102,24 +102,36 @@
         type="visual_planning_node" output="screen">
       <rosparam command="load"
                 file="$(find visual_based_planning)/config/planner_config.yaml"/>
-      <!-- Loaded after the YAML so these win over the file's values. -->
-      <param name="planner/fix_base_on_ik"                value="$(arg fix_base_on_ik)"/>
+      <!-- Loaded after the YAML, and each ONLY when its arg is non-empty, so an
+           arg left out keeps the YAML's value. -->
+      <param name="planner/fix_base_on_ik"                value="$(arg fix_base_on_ik)"
+             type="bool" if="$(eval fix_base_on_ik != '')"/>
       <param name="planner/prm/initial_roadmap_size"      value="$(arg initial_roadmap)"
              type="int" if="$(eval initial_roadmap != '')"/>
       <param name="planner/prm/initial_roadmap_save_file" value="$(arg roadmap_save)"
              type="str" if="$(eval roadmap_save != '')"/>
       <param name="planner/prm/initial_roadmap_load_file" value="$(arg roadmap_load)"
              type="str" if="$(eval roadmap_load != '')"/>
-      <param name="planner/visibility_integrity_params/save_file" value="$(arg vi_tree_save)" type="str"/>
-      <param name="planner/visibility_integrity_params/load_file" value="$(arg vi_tree_load)" type="str"/>
-      <param name="planner/vistsp/distance_matrix_file"   value="$(arg distance_matrix_file)" type="str"/>
-      <param name="planner/vistsp/base_locality_radius"   value="$(arg base_locality)"/>
-      <param name="planner/vistsp/coverage"               value="$(arg coverage)"/>
-      <param name="planner/vistsp/use_two_opt"            value="$(arg two_opt)"/>
-      <param name="planner/vistsp/use_nearest_insertion"  value="$(arg nearest)"/>
-      <param name="planner/vistsp/use_farthest_insertion" value="$(arg farthest)"/>
-      <param name="planner/vistsp/use_cheapest_insertion" value="$(arg cheapest)"/>
-      <param name="planner/vistsp/trace"                  value="$(arg trace)"/>
+      <param name="planner/visibility_integrity_params/save_file" value="$(arg vi_tree_save)"
+             type="str" if="$(eval vi_tree_save != '')"/>
+      <param name="planner/visibility_integrity_params/load_file" value="$(arg vi_tree_load)"
+             type="str" if="$(eval vi_tree_load != '')"/>
+      <param name="planner/vistsp/distance_matrix_file"   value="$(arg distance_matrix_file)"
+             type="str" if="$(eval distance_matrix_file != '')"/>
+      <param name="planner/vistsp/base_locality_radius"   value="$(arg base_locality)"
+             type="double" if="$(eval base_locality != '')"/>
+      <param name="planner/vistsp/coverage"               value="$(arg coverage)"
+             type="int" if="$(eval coverage != '')"/>
+      <param name="planner/vistsp/use_two_opt"            value="$(arg two_opt)"
+             type="bool" if="$(eval two_opt != '')"/>
+      <param name="planner/vistsp/use_nearest_insertion"  value="$(arg nearest)"
+             type="bool" if="$(eval nearest != '')"/>
+      <param name="planner/vistsp/use_farthest_insertion" value="$(arg farthest)"
+             type="bool" if="$(eval farthest != '')"/>
+      <param name="planner/vistsp/use_cheapest_insertion" value="$(arg cheapest)"
+             type="bool" if="$(eval cheapest != '')"/>
+      <param name="planner/vistsp/trace"                  value="$(arg trace)"
+             type="bool" if="$(eval trace != '')"/>
   </node>
 
   <!-- 5. The run itself. -->

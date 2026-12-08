@@ -35,16 +35,17 @@ Where the code lives:
 1. Single run: draws targets, plans ONE tour, draws it in RViz, executes it.
   "roslaunch visual_based_planning vistsp_single_run.launch planner_type:=VisPRM"
 
-  Useful args (all optional, name:=value):
+  Useful args (all optional, name:=value). Planner args left out take their value
+  from config/planner_config.yaml; passing one overrides the YAML for that run only.
     planner_type:=VisRRT|VisPRM   ""   = planner/mode from planner_config.yaml
     num_targets:=10  rng_seed:=112178   same seed+count = trial 0 of a benchmark
     coverage:=5                   configurations required per target (k)
     base_locality:=0.0            base disk radius in m; <= 0 = global run (baseline)
     nearest:= farthest:= cheapest:= two_opt:=   true/false per tour algorithm
-    initial_roadmap:=5000         VisPRM batch roadmap size (0 = off); omit = YAML value
-    trace:=true                   print the GTSP construction trace
+    initial_roadmap:=5000         VisPRM batch roadmap size (0 = off)
+    trace:=true                   print the GTSP construction trace (YAML: false)
     distance_matrix_file:=...     CSV of the tour's distance matrix
-                                  (default ~/.ros/vistsp_distance_matrix.csv, "" = off)
+                                  (YAML: ~/.ros/vistsp_distance_matrix.csv; turn off in the YAML)
     vi_tree_save:=vi.bin  vi_tree_load:=vi.bin   save / reuse the VI-tree (~/.ros/vi.bin)
                                   FILE NAMES, not true/false (true/false is refused)
     roadmap_save:=prm.bin  roadmap_load:=prm.bin save / reuse ONLY the initial roadmap
@@ -85,9 +86,8 @@ Where the code lives:
   Also check planner/workspace_bounds in planner_config.yaml covers the new environment.
 
 2. Parameters: config/planner_config.yaml (loaded by both launches).
-  Launch args OVERRIDE the YAML for the single run (coverage, base_locality, tour flags,
-  initial_roadmap, ...). The benchmark takes the YAML as-is, except coverage and
-  base_locality, which each method sets itself.
+  The single run uses the YAML unless an arg is passed (see above). The benchmark takes
+  the YAML as-is, except coverage and base_locality, which each method sets itself.
   2.1 planner/mode                       default planner (VisRRT / VisPRM)
   2.2 planner/use_visibility_integrity   build the VI-tree (minutes; see vi_tree_save/load)
   2.3 planner/weighted_distance          base travel costs more than arm travel. Changing it

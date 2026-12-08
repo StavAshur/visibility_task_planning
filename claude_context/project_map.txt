@@ -9,7 +9,14 @@ Last updated: 2026-12-08 (INITIAL-ROADMAP FILES + LAUNCH/PARAM FIXES: VisPRM's
               VisTSP-only runbook (old one kept as old_readme.txt); file-path
               params read through readFilePathParam() (a bool such as
               vi_tree_save:=true used to become "" silently); the single-run
-              launch's initial_roadmap arg no longer overrides the YAML with 0.)
+              launch's initial_roadmap arg no longer overrides the YAML with 0.
+              Later the same day: EVERY planner-param arg of
+              vistsp_single_run.launch now defaults to "" and sets its param
+              only when passed, so planner_config.yaml governs the single run
+              too; the YAML gained vistsp/trace (false) and
+              distance_matrix_file "vistsp_distance_matrix.csv", the two
+              values the launch used to supply. Single-run coverage is now the
+              YAML's 1 (was 5).)
 Previous update: 2026-11-18, latest (VI-TREE FILES AND DISTANCE-MATRIX CSV:
               VisibilityIntegrity::save()/load() persist the built tree in a
               binary file that records the scenario it was built for; load()
@@ -661,15 +668,16 @@ launch/vistsp_single_run.launch  (NEW 2026-09-17)
     the tour client in place of the runner, and the robot then drives the tour.
   Contents: num_targets / rng_seed / max_target_radius / sampling_regions_file
     (or targets_yaml, which replaces the draw); the node's own vistsp knobs
-    (planner_type, coverage, base_locality, the three insertion rules, two_opt)
-    and fix_base_on_ik, all loaded AFTER planner_config.yaml so they win; and
-    start_state, execute, draw_tour, velocity_scaling, acceleration_scaling.
-    Also `trace` (NEW 2026-09-22), DEFAULT TRUE here and false in the node: this
-    is the one watched run, whereas a 20-trial benchmark would drown in it.
-    Also `initial_roadmap` (NEW 2026-11-18, default 0 = off) ->
-    planner/prm/initial_roadmap_size, VisPRM's batch roadmap; `vi_tree_save` and
-    `vi_tree_load` (default "") -> the VI-tree files; and `distance_matrix_file`,
-    DEFAULT ~/.ros/vistsp_distance_matrix.csv here (off in the YAML).
+    (coverage, base_locality, the three insertion rules, two_opt, trace,
+    distance_matrix_file), fix_base_on_ik, initial_roadmap, roadmap_save/load
+    (initial-roadmap files) and vi_tree_save/load. SINCE 2026-12-08 EVERY ONE
+    OF THESE DEFAULTS TO "" AND SETS ITS PARAM ONLY WHEN PASSED (if="$(eval
+    x != '')", with an explicit type), so planner_config.yaml governs and an arg
+    overrides it for one run. Before, each had its own default loaded after the
+    YAML, so YAML edits never reached the single run (initial_roadmap_size 0,
+    coverage 5, trace true). Corollary: "" cannot switch a YAML file path off.
+    planner_type is sent in the request, not as a param. Also start_state,
+    execute, draw_tour, velocity_scaling, acceleration_scaling.
   HISTORY: planner_type defaults to "", which the node refused until the
     updatePlannerParams namespace bug was fixed on 2026-09-22 (see this file's
     header entry). An empty planner_type now correctly means "the node's
