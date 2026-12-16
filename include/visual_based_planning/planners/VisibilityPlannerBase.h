@@ -192,6 +192,17 @@ protected:
     BaseLocality locality_;
     CoverageResult coverage_;
 
+    // --- Per-run state of a fixed-base single-target query ---
+    /// Whether this run holds the base where the start configuration has it.
+    /// Set per request by the node (PlanVisibilityPath.srv's fix_base) and
+    /// honoured by VisRRTPlanner::plan() only.
+    bool pin_base_ = false;
+    /// Indices, in the planning group's variable order, of the variables a
+    /// fixed-base run holds still: every variable of the group that the arm
+    /// group (locality_.ik_group) does not contain. For whole_robot that is
+    /// base_x, base_y, base_yaw = {0, 1, 2}. Filled by beginPinnedBaseRun().
+    std::vector<size_t> pinned_indices_;
+
 public:
     explicit VisibilityPlannerBase(std::shared_ptr<PlanningContext> ctx)
         : ctx_(std::move(ctx)),
@@ -278,6 +289,39 @@ public:
     const BaseLocality& getBaseLocality() const { return locality_; }
 
     const CoverageResult& getCoverageResult() const { return coverage_; }
+
+    /// Holds the base at the start configuration's values for the next plan().
+    /// Per-request state: the node sets it on every request, so a value never
+    /// carries over from one query to the next.
+    void setPinBase(bool pin) { pin_base_ = pin; }
+    bool getPinBase() const { return pin_base_; }
+
+    /**
+     * @brief Whether every configuration of the result path has the start's base.
+     *
+     * The after-the-fact guarantee behind a fixed-base query. The path is
+     * executed on the real arm with the base standing still, so a path whose base
+     * values drifted would drive the arm along motions planned for a base
+     * somewhere else. Comparison is exact up to 1e-9: pinned variables are COPIED
+     * from the start, never computed, and interpolation between equal values
+     * returns them unchanged, so any difference at all is a bug.
+     *
+     * @return true when no fixed-base run was requested, or when the path holds.
+     */
+    bool resultKeepsPinnedBase() const {
+        if (!pin_base_) return true;
+        for (size_t w = 0; w < result_path_.size(); ++w) {
+            for (size_t idx : pinned_indices_) {
+                if (std::abs(result_path_[w][idx] - start_joint_values_[idx]) > 1e-9) {
+                    ROS_ERROR("Fixed-base query: waypoint %lu moves variable %lu from %.9f "
+                              "to %.9f.", w, idx, start_joint_values_[idx],
+                              result_path_[w][idx]);
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
 
     void setStartJoints(const std::vector<double>& start) { start_joint_values_ = start; }
     const std::vector<double>& getStartJoints() const { return start_joint_values_; }
@@ -524,13 +568,94 @@ public:
     }
 
     /**
+     * @brief Prepares a fixed-base run: resolves which variables are the base.
+     *
+     * The base is "every variable of the planning group that the arm group does
+     * not contain", resolved by NAME against the robot model rather than assumed
+     * to be the first three indices. That is the same split VisualIK makes when
+     * restricted to the arm group (it moves the arm group's joints and copies the
+     * rest from its seed), so the variables pinned here are exactly the ones IK
+     * leaves alone -- the two cannot disagree about what "the base" is.
+     *
+     * @return false, with the reason logged, when the planning group has no
+     *         variables outside the arm group (e.g. group_name is "manipulator":
+     *         there is no base in the configuration to hold), or when the arm
+     *         group is missing or not a subset of the planning group.
+     */
+    bool beginPinnedBaseRun() {
+        pinned_indices_.clear();
+        const moveit::core::RobotModelConstPtr& model = ctx_->planning_scene_->getRobotModel();
+        const moveit::core::JointModelGroup* group = model->getJointModelGroup(ctx_->group_name_);
+        const moveit::core::JointModelGroup* arm   = model->getJointModelGroup(locality_.ik_group);
+        if (!group || !arm) {
+            ROS_ERROR("Fixed-base query: group '%s' or arm group '%s' is not in the robot model.",
+                      ctx_->group_name_.c_str(), locality_.ik_group.c_str());
+            return false;
+        }
+
+        const std::vector<std::string>& names = group->getVariableNames();
+        size_t arm_variables_found = 0;
+        for (size_t i = 0; i < names.size(); ++i) {
+            if (arm->hasJointModel(model->getJointOfVariable(names[i])->getName())) {
+                ++arm_variables_found;
+            } else {
+                pinned_indices_.push_back(i);
+            }
+        }
+
+        if (arm_variables_found != arm->getVariableCount()) {
+            ROS_ERROR("Fixed-base query: arm group '%s' is not contained in planning group '%s'.",
+                      locality_.ik_group.c_str(), ctx_->group_name_.c_str());
+            return false;
+        }
+        if (pinned_indices_.empty()) {
+            ROS_ERROR("Fixed-base query: planning group '%s' has no variables outside arm group "
+                      "'%s', so there is no base to hold. Plan with the whole-robot group.",
+                      ctx_->group_name_.c_str(), locality_.ik_group.c_str());
+            return false;
+        }
+
+        std::string held;
+        for (size_t idx : pinned_indices_) {
+            held += " " + names[idx] + "=" + std::to_string(start_joint_values_[idx]);
+        }
+        ROS_WARN("Fixed-base query: holding%s; VisualIK restricted to '%s'.",
+                 held.c_str(), locality_.ik_group.c_str());
+        return true;
+    }
+
+    /**
+     * @brief A uniform configuration with the base copied from the start.
+     *
+     * Only the base variables are replaced; the arm keeps its uniform draw. Since
+     * every sample, IK seed and therefore every vertex then shares the start's
+     * base values, and the validity checker interpolates linearly, every edge --
+     * and every shortcut the smoother takes between two such vertices -- keeps the
+     * base exactly where it is. Requires beginPinnedBaseRun() first.
+     */
+    std::vector<double> samplePinnedUniform() {
+        std::vector<double> q = ctx_->sampler_->sampleUniform();
+        for (size_t idx : pinned_indices_) q[idx] = start_joint_values_[idx];
+        return q;
+    }
+
+    /**
+     * @brief The uniform sample this run asks for: base pinned when a fixed-base
+     *        run was requested, otherwise sampleLocalUniform() unchanged.
+     */
+    std::vector<double> sampleRunUniform() {
+        return pin_base_ ? samplePinnedUniform() : sampleLocalUniform();
+    }
+
+    /**
      * @brief Samples a configuration whose end-effector sees the given target.
      *
      * Asks the context's active visibility structure for a workspace point that sees
      * the target, orients the tool toward it, and solves IK. Retries until a pose is
      * both sampled and reachable.
      *
-     * The IK seed comes from sampleLocalUniform(), which matters under a locality
+     * The IK seed comes from sampleRunUniform() -- sampleLocalUniform(), or the
+     * start's base in a fixed-base run. That matters under a locality
      * constraint: VisualIK is then restricted to the arm and cannot move the base, so
      * the seed's base position IS the solution's. Seeding from inside the disk is what
      * lets goal sampling produce goals inside it at all, and a fresh draw per attempt
@@ -548,7 +673,10 @@ public:
             sample_pose.translation() = sample_pos;
             sample_pose.linear() = sample_ori;
 
-            std::vector<double> ik_seed = sampleLocalUniform();
+            // In a fixed-base run the seed carries the start's base, and VisualIK
+            // (restricted to the arm for that run) keeps it, so the goal stands
+            // where the real base stands.
+            std::vector<double> ik_seed = sampleRunUniform();
 
             if (ctx_->vis_ik_->solveIK(sample_pose, ik_seed, res_sample)) {
                 return true;
@@ -592,6 +720,14 @@ public:
         }
         if (!ctx_->validity_checker_->isValid(start_joint_values_)) {
             ROS_ERROR("Coverage query: start state is invalid.");
+            return false;
+        }
+        // A fixed-base request is a single-target plan() mode. The node clears the
+        // flag before a tour; if it is still set here, a caller forgot to, and the
+        // coverage query would silently seed IK from the pinned start.
+        if (pin_base_) {
+            ROS_ERROR("Coverage query: a fixed-base run was requested, which only the "
+                      "single-target VisRRT query supports. Clear it with setPinBase(false).");
             return false;
         }
 

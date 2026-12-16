@@ -1,5 +1,11 @@
 VisibilityTask task
 string planner_type # "VisRRT" or "VisPRM"
+# Hold the mobile base where task.start_joints puts it: every configuration of the
+# returned path then has the start's base values, and only the arm moves. Used to
+# plan the arm after the real base has driven to its stop and been localized
+# (src/husky_vistamp_node.cpp). False, the default an existing client sends, plans
+# for the whole group exactly as before. VisRRT only: VisPRM refuses it.
+bool fix_base
 ---
 bool success
 trajectory_msgs/JointTrajectory trajectory

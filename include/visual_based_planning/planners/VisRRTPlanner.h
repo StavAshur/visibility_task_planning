@@ -42,6 +42,16 @@ public:
             }
 	    return false;
         }
+
+        // Fixed-base query (PlanVisibilityPath.srv fix_base): resolve the base
+        // variables, then restrict VisualIK to the arm for the whole run so the
+        // FoV snap below cannot move the base either. The guard restores the
+        // previous IK group on every return path. With pin_base_ false the group
+        // is empty, which the guard treats as "no change", and every uniform
+        // sample below is the plain one, so the run is the unchanged VisRRT.
+        if (pin_base_ && !beginPinnedBaseRun()) return false;
+        IKGroupGuard ik_guard(ctx_->getVisualIK(),
+                              pin_base_ ? locality_.ik_group : std::string());
         
         root_id_ = addState(start_joint_values_);
 
@@ -72,8 +82,8 @@ public:
 
             // --- Step 1: Sampling ---
             if (dist_01(rng_) > rrt_params_.goal_bias) {
-                // Uniform
-                q_rand = ctx_->sampler_->sampleUniform();
+                // Uniform (base held at the start's in a fixed-base run)
+                q_rand = pin_base_ ? samplePinnedUniform() : ctx_->sampler_->sampleUniform();
                 valid_sample = true;
             } 
             else {
@@ -85,7 +95,7 @@ public:
             }
 
             if (!valid_sample) {
-                q_rand = ctx_->sampler_->sampleUniform();
+                q_rand = pin_base_ ? samplePinnedUniform() : ctx_->sampler_->sampleUniform();
             }
 
             // --- Step 2: Nearest Neighbor ---

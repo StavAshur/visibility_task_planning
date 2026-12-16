@@ -623,10 +623,22 @@ public:
         // are per-run state and would not survive one.
         planner_->computeTargetMES(req.task.target_points);
         applyStartJoints(req.task.start_joints, ls);
+        // Per request, so a fixed-base query never leaks into the next one.
+        // VisRRT honours it; VisPRM refuses it (see VisPRMPlanner::plan()).
+        planner_->setPinBase(req.fix_base);
 
-        ROS_WARN("Executing Planner with Mode: %s", mode.c_str());
+        ROS_WARN("Executing Planner with Mode: %s%s", mode.c_str(),
+                 req.fix_base ? " (base FIXED at the start configuration)" : "");
 
         bool success = planner_->plan();
+
+        // The fixed-base path is executed on the real arm with the base standing
+        // still; a path whose base drifted is refused rather than returned.
+        if (success && !planner_->resultKeepsPinnedBase()) {
+            ROS_ERROR("Fixed-base query returned a path that moves the base; failing it.");
+            success = false;
+        }
+        planner_->setPinBase(false);
 
         res.success = success;
         
@@ -717,6 +729,8 @@ public:
         }
 
         applyStartJoints(req.start_joints, ls);
+        // Fixed-base runs are a single-target mode; a tour never asks for one.
+        planner_->setPinBase(false);
 
         // --- solve -----------------------------------------------------------
         visual_planner::LocalVisTSP solver(*planner_);

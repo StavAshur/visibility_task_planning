@@ -37,6 +37,28 @@ public:
      */
     bool plan() override {
 
+        // FIXED-BASE QUERIES ARE REFUSED (PlanVisibilityPath.srv fix_base).
+        // The persistent roadmap -- the initial batch roadmap, every vertex earlier
+        // queries added, the save/load files -- holds whole-body configurations,
+        // each with its own base pose. Connecting a pinned start to it would
+        // return a path that moves the base, and since the base pose is continuous
+        // there are no stored vertices sharing the start's base to restrict to.
+        // Ignoring the flag would therefore hand the real robot an arm trajectory
+        // planned for a base motion that never happens, so it is an error.
+        //
+        // REVISIT (Stav, 2026-12-16): this refusal is provisional. The intended
+        // long-run design is a SECOND, AD-HOC roadmap per fixed-base query: an
+        // arm-only roadmap grown around the pinned base, kept apart from the
+        // persistent whole-body one (and from its initial-roadmap files, which are
+        // keyed to the whole-body scenario). Likely needed for the local arm phase
+        // of the clustered VisTSP pipeline.
+        if (pin_base_) {
+            ROS_ERROR("VisPRM does not support fixed-base queries (fix_base): its roadmap "
+                      "holds whole-body configurations, so a path through it would move "
+                      "the base. Use VisRRT for fixed-base queries.");
+            return false;
+        }
+
         // Use member variable start_joint_values_
         if (start_joint_values_.empty()) {
             ROS_WARN("Start joint values not set! Sampling random start configuration...");
