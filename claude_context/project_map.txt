@@ -1,6 +1,22 @@
 PROJECT MAP
 ===========
-Last updated: 2026-12-08 (INITIAL-ROADMAP FILES + LAUNCH/PARAM FIXES: VisPRM's
+Last updated: 2026-12-16 (REAL-ROBOT SINGLE-TARGET TASK: new orchestrator
+              src/husky_vistamp_node.cpp + launch/husky_vistamp.launch +
+              config/husky_vistamp.yaml. Sequence: tuck the real arm ->
+              whole-body VisRRT query on the simulated mobile UR5 (only its
+              last configuration's base pose is kept) -> move_base drives there
+              -> base pose re-measured from TF -> FIXED-BASE VisRRT query plans
+              the arm from the measured base -> PathExecuter runs it on the
+              real UR5. Planner change behind it: PlanVisibilityPath.srv gained
+              `bool fix_base` (false = unchanged); VisibilityPlannerBase gained
+              pin_base_/pinned_indices_, beginPinnedBaseRun(),
+              samplePinnedUniform(), sampleRunUniform(),
+              resultKeepsPinnedBase(); VisRRTPlanner::plan() honours it;
+              VisPRMPlanner::plan() REFUSES it -- PROVISIONAL, Stav wants to
+              revisit with a second, ad-hoc arm-only roadmap. Not built or run;
+              syntax-checked only. The planner side runs in its own namespace
+              (/vistamp) with its tf remapped.)
+Previous update: 2026-12-08 (INITIAL-ROADMAP FILES + LAUNCH/PARAM FIXES: VisPRM's
               initial batch roadmap -- and ONLY it, never goals -- can be saved
               and loaded: new data_structures/RoadmapFile.h (binary format with
               a scenario record), VisPRMPlanner::{save,load}InitialRoadmap(),
@@ -216,7 +232,8 @@ DIRECTORY TREE
     claude_context/              paper sections + VisTSP notes + GTSP sources
                                  and plan + this map
     config/                      YAML parameters (planner_config.yaml,
-                                 targets.yaml, vistsp_targets.yaml, ...)
+                                 targets.yaml, vistsp_targets.yaml,
+                                 husky_vistamp.yaml, ...)
                                  plus vistsp_experiments.rviz (RViz layout)
     include/visual_based_planning/
         planners/    PlanningContext.h  VisibilityPlannerBase.h
@@ -234,6 +251,8 @@ DIRECTORY TREE
                                  visual_planning_tour.launch
                                  vistsp_experiments.launch
                                  vistsp_experiments_full.launch
+                                 vistsp_single_run.launch
+                                 husky_vistamp.launch (real robot)
     msg/                         VisibilityTask.msg  VisibilityTarget.msg
     srv/                         PlanVisibilityPath.srv  PlanVisibilityTour.srv
                                  VisualIK.srv
@@ -263,6 +282,8 @@ CMakeLists.txt
     `visual_planner_lib` (placeholder src/visual_planner.cpp); executables
     visual_planning_node, visual_ik_server, visual_ik_client,
     visual_planning_client, experiment_runner.
+    2026-12-16: also husky_vistamp_node, and catkin components actionlib,
+    move_base_msgs, tf2_ros (declared as <depend> in package.xml too).
 
 package.xml
   Role: catkin manifest. Deps: roscpp, std_msgs, geometry_msgs,
@@ -327,6 +348,18 @@ planner_experiments_results.txt
 
 
 --- config/ -----------------------------------------------------------------
+
+config/husky_vistamp.yaml  (NEW 2026-12-16)
+  Role: Parameters of src/husky_vistamp_node.cpp.
+  Contents: target_points (planner world frame) and world_in_map {x, y, yaw}
+    (pose of the planner's world in the nav map) are REQUIRED and deliberately
+    left commented out, so a run cannot start on a placeholder. Also
+    planner_type (VisRRT only), planner_group/planner_arm_group/
+    planner_arm_base_link (planner model), arm_group/arm_joint_prefix
+    ("ur_arm_")/tuck_state ("stow", from tau01's husky.srdf) for the real
+    robot, frames {map, base: base_link, arm_base: ur_arm_base_link},
+    start-up check tolerances, navigation {action, timeout, settle_seconds},
+    velocity/acceleration scaling.
 
 config/planner_config.yaml
   Role: The single knob-board for the planner service; loaded into
@@ -421,9 +454,15 @@ msg/VisibilityTask.msg
 
 srv/PlanVisibilityPath.srv
   Role: Main planning service ("plan_visibility_path").
-  Contents: Request {VisibilityTask task; string planner_type} ->
+  Contents: Request {VisibilityTask task; string planner_type; bool fix_base} ->
     Response {bool success; trajectory_msgs/JointTrajectory trajectory}.
     planner_type overrides the configured mode when non-empty.
+    fix_base (added 2026-12-16): hold the base at task.start_joints' base values
+    so only the arm moves -- the arm phase of husky_vistamp_node. False (what
+    every older client sends) is the unchanged whole-group query. VisRRT only;
+    VisPRM refuses it. The node fails the request if the returned path's base
+    moved at all (resultKeepsPinnedBase()). Changing the srv changed its MD5:
+    every client must be rebuilt with the package.
 
 srv/VisualIK.srv
   Role: Standalone visibility-IK service (legacy path, used by visual_ik_server/
@@ -620,6 +659,23 @@ msg/VisibilityTarget.msg  +  srv/PlanVisibilityTour.srv   (NEW 2026-09-09)
     the generated header, so the package must be rebuilt.
 
 --- launch/ -----------------------------------------------------------------
+
+launch/husky_vistamp.launch  (NEW 2026-12-16)
+  Role: One single-target illumination task on the REAL Husky + UR5.
+  Contents: arg scene_config is REQUIRED (the real room as a scene_builder
+    config). In namespace planner_ns ("vistamp"): mobile_ur_moveit_config
+    demo.launch (fake controllers -- the planner's model, never executed),
+    obstacle_spawner.py, visual_planning_node with planner_config.yaml (+
+    vi_tree_save/load args). /tf and /tf_static are REMAPPED into the namespace
+    because the simulated model has a link named base_link that must never
+    reach the real TF tree. Root namespace: husky_vistamp_node with
+    config/husky_vistamp.yaml, execute (default FALSE = plan and draw only),
+    planner_service and planner_robot_description derived from planner_ns.
+    Optional start_navigation:=true map_file:=... includes husky_navigation's
+    amcl_demo.launch. The orchestrator is not `required`: it exits after one
+    run and the planner stays up for a rerun with rosrun.
+  Expects already running: the robot bring-up and the real move_group
+    (tau01_moveit_config) per old_readme.txt; navigation unless started here.
 
 launch/visual_planner.launch
   Role: Starts visual_planning_node and loads config/planner_config.yaml into
@@ -838,6 +894,15 @@ planners/VisibilityPlannerBase.h  (~700 lines)
     pure virtuals: `plan()` (single target, returns a path) and `planCoverage()`
     (many targets, returns a labelled vertex set). Also defines CoverageResult
     and IKGroupGuard at namespace scope.
+  FIXED-BASE STATE (2026-12-16): pin_base_ (set per request by the node via
+    setPinBase()) and pinned_indices_ (the planning group's variables that the
+    arm group lacks -- base_x, base_y, base_yaw for whole_robot -- resolved BY
+    NAME in beginPinnedBaseRun(), which also refuses a group with no base).
+    samplePinnedUniform() copies the start's base into a uniform sample;
+    sampleRunUniform() = pinned when pin_base_, else sampleLocalUniform(), and
+    is now the IK seed in sampleVisibilityGoal() (identical behaviour when not
+    pinned). resultKeepsPinnedBase() verifies the result path's base never
+    moved. beginCoverageRun() refuses to run with pin_base_ set.
   Contents:
     - Holds shared_ptr<PlanningContext> as ctx_, plus per-run state: graph_, nn_,
       root_id_, checked_vertices_, start_joint_values_, target_mes_,
@@ -956,9 +1021,24 @@ planners/VisRRTPlanner.h  (~270 lines)
     be reported as a solution. Stav accepted that the RA-L benchmarks need a
     re-run because of this.
   Intended as a base for VisRRT variants.
+  FIXED-BASE MODE (2026-12-16): when pin_base_ is set, plan() first calls
+    beginPinnedBaseRun(), holds VisualIK to locality_.ik_group ("manipulator")
+    with an IKGroupGuard for the whole run, and draws uniform samples with
+    samplePinnedUniform(); goal-bias IK seeds come from sampleRunUniform(). So
+    every vertex, edge, FoV snap and shortcut keeps the start's base. With
+    pin_base_ false the guard gets an empty group (no change) and sampling is
+    the original sampler_->sampleUniform(), i.e. the paper's VisRRT unchanged.
 
 planners/VisPRMPlanner.h  (~390 lines)
   Role: Visibility PRM. Maps onto Alg. vis:prm in claude_context/4_Method.tex.
+  FIXED-BASE QUERIES REFUSED (2026-12-16): plan() returns false with an error
+    when pin_base_ is set (PlanVisibilityPath.srv fix_base). Its persistent
+    roadmap holds whole-body configurations, so a path through it would move
+    the base, and ignoring the flag would hand the real arm a trajectory for a
+    base motion that never happens. PROVISIONAL -- Stav wants to REVISIT: the
+    intended long-run design is a second, ad-hoc arm-only roadmap per fixed-base
+    query, kept apart from the persistent one and its initial-roadmap files
+    (likely needed for the local arm phase of clustered VisTSP).
   Contents: plan() uses the configured start, or samples a random valid one while
     rejecting the double-room interior box (0<x<2.25, |y|<2.25), then delegates
     to planFrom(). planFrom() builds/extends a roadmap that PERSISTS ACROSS
@@ -1548,6 +1628,9 @@ src/visual_planning_node.cpp
   Contents: class VisualPlanningNode wraps a PlanningSceneMonitor, one shared
     PlanningContext, and a swappable VisibilityPlannerBase, and advertises
     "plan_visibility_path" and, since 2026-09-09, "plan_visibility_tour".
+    planCallback sets planner_->setPinBase(req.fix_base) per request, fails a
+    result whose base moved (resultKeepsPinnedBase()), then clears it;
+    tourCallback always clears it (2026-12-16).
     - loadStaticConfig(): reads every parameter from the PRIVATE namespace
       (planner_config.yaml). Context-level values go straight to ctx_;
       planner-level ones (RRT/PRM params, time cap, snap_fov_on_insert,
@@ -1609,6 +1692,34 @@ src/visual_planning_node.cpp
       into a JointTrajectory with the group's active joint names.
     - main(): RobotModelLoader + PlanningSceneMonitor with scene/world/state
       monitors, AsyncSpinner(2).
+
+src/husky_vistamp_node.cpp  (NEW 2026-12-16, ~600 lines)
+  Role: Orchestrator for ONE single-target task on the real Husky + UR5; the
+    first piece of the eventual cluster -> drive -> local-arm-TSP pipeline (a
+    single target is its one-cluster, one-target case).
+  Contents: class HuskyVisTampNode. run(): [0] tuck the real arm (named state
+    via the real move_group); [1] whole-body plan_visibility_path from the
+    localized base + current arm, keep only the LAST configuration's base
+    (x, y, yaw); [2] move_base goal in the map frame (move_base takes goals,
+    not paths, so the VisRRT base path is discarded); [3] wait settle_seconds,
+    re-measure the base from TF, log the error vs. the chosen pose; [4]
+    fix_base=true query from the MEASURED base; [5] PathExecuter runs the arm
+    columns on the real arm. execute=false stops after [1] and moves nothing.
+  Key decisions:
+    - The planner's base joints correspond to the floor projection of the REAL
+      ARM BASE frame (ur_arm_base_link), not the Husky's base_link: mobile_ur
+      puts the UR5 straight above its base joints, the Husky mounts it at an
+      offset. The move_base goal is converted through the static base_link ->
+      arm base transform from TF.
+    - Start-up checks (connect(), checkArmBaseHeight()): planner group = 3
+      base variables (x, y, yaw, first) + the arm; every real arm joint matches
+      a planner joint by name after stripping arm_joint_prefix; the arm base
+      height above the map equals the planner model's (0.5 m in mobile_ur) to
+      within arm_base_height_tolerance; the real arm base is upright. NOT
+      checked: that both models define the UR5 base frame's yaw alike.
+    - Pose2D (SE(2) compose/inverse) is the whole frame algebra: world_in_map
+      registers the planner's world in the map.
+  Status: syntax-checked only; never built or run.
 
 src/visual_planning_client.cpp
   Role: Single-query client: request a plan and execute it on the robot.

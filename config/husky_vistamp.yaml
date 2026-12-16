@@ -1,0 +1,49 @@
+# husky_vistamp_node parameters (src/husky_vistamp_node.cpp): one single-target
+# illumination task on the real Husky + UR5. Loaded by launch/husky_vistamp.launch.
+# Keys with no default in the node are REQUIRED; the node refuses to start without them.
+
+# --- The target, in the PLANNER's world frame (the frame of every scene_builder
+# obstacle). One or more points; the planner encloses them in one sphere.
+# REQUIRED and deliberately left unset: uncomment and enter the real target.
+# target_points:
+#   - [x, y, z]
+
+# --- Planner (simulated mobile UR5, in its own namespace) ---
+# planner_service and planner_robot_description are set by the launch file from
+# its planner_ns arg, so the two cannot point at different namespaces.
+planner_type: "VisRRT"          # Only VisRRT answers the fixed-base arm query.
+planner_group: "whole_robot"    # Must equal planner/group_name in planner_config.yaml.
+planner_arm_group: "manipulator"
+planner_arm_base_link: "base_link"   # The UR5 base link in the planner's model.
+
+# --- Real robot (tau01_moveit_config on the Husky) ---
+arm_group: "manipulator"
+arm_joint_prefix: "ur_arm_"     # real joint = prefix + planner joint name
+tuck_state: "stow"              # Named state in tau01_moveit_config's husky.srdf.
+velocity_scaling: 0.1
+acceleration_scaling: 0.1
+
+# --- Frames ---
+frames:
+  map: "map"                    # Navigation's fixed frame (AMCL).
+  base: "base_link"             # The frame move_base drives.
+  arm_base: "ur_arm_base_link"  # The real frame matching the planner's base joints.
+
+# Pose of the planner's "world" frame in the map frame, measured once for the
+# room (metres, radians). REQUIRED and deliberately left unset: zeros are right
+# only if the scene was built in map coordinates, and wrong values put the
+# modelled room somewhere else without any error.
+# world_in_map:
+#   x: 0.0
+#   y: 0.0
+#   yaw: 0.0
+
+# Start-up checks: the planner's arm base height must match the real one (metres),
+# and the real arm base must be upright (radians of roll/pitch).
+arm_base_height_tolerance: 0.03
+max_arm_base_tilt: 0.05
+
+navigation:
+  action: "move_base"
+  timeout: 120.0                # seconds to arrive before the goal is cancelled
+  settle_seconds: 1.0           # wait after arrival before reading the pose

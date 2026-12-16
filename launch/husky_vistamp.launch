@@ -1,0 +1,98 @@
+<launch>
+  <!--
+    ONE single-target illumination task on the REAL Husky + UR5
+    (src/husky_vistamp_node.cpp):
+
+        roslaunch visual_based_planning husky_vistamp.launch scene_config:=<room yaml>
+        roslaunch visual_based_planning husky_vistamp.launch scene_config:=<room yaml> execute:=true
+
+    Run it with execute:=false first: it plans the whole-body query, draws the
+    chosen base pose (topic /husky_vistamp_node/markers, frame map) and moves
+    nothing.
+
+    ALREADY RUNNING BEFORE THIS LAUNCH (see old_readme.txt for the bring-up):
+      * the Husky and the UR5 driver, and the real move_group
+        (tau01_moveit_config tau01_moveit_planning_execution.launch on the robot);
+      * localization and move_base against the room's map, OR pass
+        start_navigation:=true map_file:=<map yaml> to start husky_navigation's
+        amcl_demo.launch from here.
+
+    WHAT THIS STARTS
+      1. In namespace $(arg planner_ns): the SIMULATED mobile UR5's MoveIt stack
+         (fake controllers; it is the planner's model, never executed), the room
+         as scene_builder obstacles, and visual_planning_node. Its /tf and
+         /tf_static are remapped into the namespace: the simulated model has a
+         link named base_link, and its transforms must never reach the real
+         robot's TF tree.
+      2. In the root namespace: husky_vistamp_node, which talks to the real
+         move_group, to move_base, and to the planner in $(arg planner_ns).
+  -->
+
+  <!-- The room, as a scene_builder config, in the planner's world frame.
+       Required: the real room has no default. -->
+  <arg name="scene_config"/>
+  <arg name="config" default="$(find visual_based_planning)/config/husky_vistamp.yaml"/>
+  <!-- false: plan and draw only. true: tuck, drive, plan the arm, execute. -->
+  <arg name="execute" default="false"/>
+  <arg name="planner_ns" default="vistamp"/>
+  <arg name="scene_delay" default="10.0"/>
+  <!-- RViz for the planner's simulated world (its own tf, so a separate RViz). -->
+  <arg name="use_rviz" default="false"/>
+  <!-- VI-tree: save after building, or load instead of building. File names. -->
+  <arg name="vi_tree_save" default=""/>
+  <arg name="vi_tree_load" default=""/>
+
+  <arg name="start_navigation" default="false"/>
+  <arg name="map_file" default=""/>
+
+  <!-- 1. The planner side, isolated in its own namespace and tf. -->
+  <group ns="$(arg planner_ns)">
+    <remap from="/tf" to="/$(arg planner_ns)/tf"/>
+    <remap from="/tf_static" to="/$(arg planner_ns)/tf_static"/>
+
+    <include file="$(find mobile_ur_moveit_config)/launch/demo.launch">
+      <arg name="use_rviz" value="false"/>
+    </include>
+
+    <include file="$(find mobile_ur_moveit_config)/launch/moveit_rviz.launch"
+             if="$(arg use_rviz)">
+      <arg name="rviz_config"
+           value="$(find visual_based_planning)/config/vistsp_experiments.rviz"/>
+    </include>
+
+    <node name="scene_spawner" pkg="scene_builder" type="obstacle_spawner.py"
+          output="screen"
+          launch-prefix="bash -c 'sleep $(arg scene_delay); $0 $@'">
+      <param name="reference_frame" value="world"/>
+      <param name="config_file"     value="$(arg scene_config)"/>
+    </node>
+
+    <node name="visual_planning_node" pkg="visual_based_planning"
+          type="visual_planning_node" output="screen">
+      <rosparam command="load"
+                file="$(find visual_based_planning)/config/planner_config.yaml"/>
+      <param name="planner/visibility_integrity_params/save_file" value="$(arg vi_tree_save)"
+             type="str" if="$(eval vi_tree_save != '')"/>
+      <param name="planner/visibility_integrity_params/load_file" value="$(arg vi_tree_load)"
+             type="str" if="$(eval vi_tree_load != '')"/>
+    </node>
+  </group>
+
+  <!-- Navigation, only when asked for (it usually runs already). -->
+  <include file="$(find husky_navigation)/launch/amcl_demo.launch"
+           if="$(arg start_navigation)">
+    <arg name="map_file" value="$(arg map_file)"/>
+  </include>
+
+  <!-- 2. The orchestrator, against the real robot. It runs the task once and
+       exits; the planner stays up (VI-tree and all), so the task can be run
+       again with `rosrun visual_based_planning husky_vistamp_node`, which reads
+       the parameters this launch left on the server. -->
+  <node name="husky_vistamp_node" pkg="visual_based_planning"
+        type="husky_vistamp_node" output="screen">
+    <rosparam command="load" file="$(arg config)"/>
+    <param name="execute" value="$(arg execute)" type="bool"/>
+    <param name="planner_service" value="/$(arg planner_ns)/plan_visibility_path"/>
+    <param name="planner_robot_description" value="/$(arg planner_ns)/robot_description"/>
+  </node>
+</launch>

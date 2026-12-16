@@ -17,6 +17,9 @@ find_package(catkin REQUIRED COMPONENTS
   moveit_ros_planning_interface
   eigen_conversions
   angles
+  actionlib
+  move_base_msgs
+  tf2_ros
 )
 
 find_package(yaml-cpp REQUIRED)
@@ -113,6 +116,12 @@ add_executable(visual_planning_tour_client src/visual_planning_tour_client.cpp)
 add_dependencies(visual_planning_tour_client ${${PROJECT_NAME}_EXPORTED_TARGETS} ${catkin_EXPORTED_TARGETS})
 target_link_libraries(visual_planning_tour_client ${catkin_LIBRARIES} yaml-cpp)
 add_dependencies(experiment_runner ${${PROJECT_NAME}_EXPORTED_TARGETS} ${catkin_EXPORTED_TARGETS})
+
+# Orchestrator for one single-target task on the real Husky + UR5:
+# whole-body query -> move_base -> fixed-base arm query -> execution.
+add_executable(husky_vistamp_node src/husky_vistamp_node.cpp)
+add_dependencies(husky_vistamp_node ${${PROJECT_NAME}_EXPORTED_TARGETS} ${catkin_EXPORTED_TARGETS})
+target_link_libraries(husky_vistamp_node ${catkin_LIBRARIES})
 
 # add_executable(visual_planning_node src/visual_planning_node.cpp) 
 # target_link_libraries(visual_planning_node 
