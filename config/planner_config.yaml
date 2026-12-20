@@ -37,13 +37,22 @@ planner:
   # # General Settings
   resolution: 0.01
   visibility_threshold: 0.75
+  # Workspace bounds (world frame, metres): the box the visibility structures
+  # (VI tree, visibility roadmap) are built over and that workspace point
+  # samples must fall in. They do NOT bound the mobile base: base_x/base_y are
+  # limited by the joint limits in mobile_ur_description/urdf/mobile_ur.xacro.
+  # Set to the INTERIOR of the real lab room, scene_builder/config/nv_lab.yaml
+  # (origin at the room's inner corner, walls 2.0 m high), since 2026-12-20.
+  # The previous values, for the centred environments (pillar_grid,
+  # double_room_*): x, y in [-5.0, 5.0], z in [0.0, 2.5]. Changing these makes
+  # saved VI-tree and initial-roadmap files refuse to load (scenario mismatch).
   workspace_bounds:
-    x_min: -5.0
-    x_max: 5.0
-    y_min: -5.0
-    y_max: 5.0
+    x_min: 0.0
+    x_max: 6.21
+    y_min: 0.0
+    y_max: 4.02
     z_min: 0.0
-    z_max: 2.5
+    z_max: 2.0
 
   # Visibility tool Parameters
   visibility_tool_params:

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <stdexcept>
 #include <iostream>
 #include <fstream>
 #include <unordered_set>
@@ -74,8 +75,8 @@ public:
     VisibilityIntegrity() 
         : vi_params_(), vis_tool_params_(), rng_(std::random_device{}()) 
     {
-        // Default bounds
-        workspace_bounds_ = {-2.0, 2.0, -2.0, 2.0, 0.0, 2.0};
+        // No workspace-bounds default: they stay unset until PlanningContext::
+        // setWorkspaceBounds() applies planner_config.yaml, and build() refuses before.
     }
 
     void setVisibilityOracle(std::shared_ptr<VisibilityOracle> oracle) {
@@ -109,6 +110,12 @@ public:
         if (!vis_oracle_ || !sampler_) {
             std::cerr << "[VisibilityIntegrity] Error: Oracle or Sampler not set." << std::endl;
             return;
+        }
+        // The tree's root box IS the workspace; building over an unset (NaN) box
+        // would produce a meaningless tree, so refuse loudly instead.
+        if (!workspace_bounds_.isProper()) {
+            throw std::runtime_error("[VisibilityIntegrity] build(): workspace bounds are "
+                                     "not set (planner/workspace_bounds)");
         }
         ros::WallTime start_time = ros::WallTime::now();
 

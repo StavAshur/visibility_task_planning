@@ -3,6 +3,7 @@
 #include <cmath>
 #include <algorithm> // for std::ceil
 #include <memory>
+#include <stdexcept>
 
 #include <ros/ros.h>
 #include <angles/angles.h>
@@ -28,7 +29,7 @@ private:
 
     std::vector<Box3D> obstacles_;
 
-    BoundingBox workspace_bounds_;
+    BoundingBox workspace_bounds_;   ///< Unset (NaN) until setWorkspaceBounds(); no default.
 
     double resolution_; // Resolution in radians
 
@@ -334,9 +335,38 @@ public:
     }
 
     /**
+     * @brief True when the state's mobile base x/y lie inside the workspace
+     *        bounds' x/y; true for a robot model without the base joints.
+     *
+     * Used by VisualIK to reject IK solutions that moved the base out of the room
+     * (the solver's random restarts range over the base's URDF limits, which are
+     * only a wide container). Reads the variables by name (kBaseXJoint /
+     * kBaseYJoint, Types.h), so it works on a full RobotState of any group.
+     *
+     * @throws std::runtime_error if the model has a base and the bounds are unset.
+     */
+    bool isBaseInWorkspace(const moveit::core::RobotState& state) const {
+        const moveit::core::RobotModelConstPtr& model = state.getRobotModel();
+        if (!model->hasJointModel(kBaseXJoint) || !model->hasJointModel(kBaseYJoint)) return true;
+        if (!workspace_bounds_.isSet()) {
+            throw std::runtime_error("ValidityChecker::isBaseInWorkspace: workspace bounds "
+                                     "are not set (planner/workspace_bounds)");
+        }
+        const double x = state.getVariablePosition(kBaseXJoint);
+        const double y = state.getVariablePosition(kBaseYJoint);
+        return x >= workspace_bounds_.x_min && x <= workspace_bounds_.x_max &&
+               y >= workspace_bounds_.y_min && y <= workspace_bounds_.y_max;
+    }
+
+    /**
      * @brief Checks if a 3D point is within the defined workspace bounds.
+     * @throws std::runtime_error if the bounds were never set.
      */
     bool isPointInWorkspace(double x, double y, double z) const {
+        if (!workspace_bounds_.isSet()) {
+            throw std::runtime_error("ValidityChecker::isPointInWorkspace: workspace bounds "
+                                     "are not set (planner/workspace_bounds)");
+        }
         return (x >= workspace_bounds_.x_min && x <= workspace_bounds_.x_max &&
                 y >= workspace_bounds_.y_min && y <= workspace_bounds_.y_max &&
                 z >= workspace_bounds_.z_min && z <= workspace_bounds_.z_max);

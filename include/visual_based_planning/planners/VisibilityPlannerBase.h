@@ -536,11 +536,14 @@ public:
      * would crowd them near the centre, a ring at radius r holding area proportional
      * to r.
      *
-     * The draw ignores the base's joint limits, which uniform sampling would have
-     * respected, so a sample outside them is rejected and redrawn -- nothing downstream
-     * would catch it otherwise, ValidityChecker testing collision but never bounds.
-     * That rejection costs nothing while the disk lies inside the limits, which is the
-     * ordinary case.
+     * The draw ignores where uniform sampling would have put the base -- inside the
+     * workspace bounds' x/y (Sampler::sampleUniform), which sit inside the base's
+     * joint limits -- so a sample outside EITHER is rejected and redrawn; nothing
+     * downstream would catch it otherwise, ValidityChecker testing collision but never
+     * bounds. The workspace test (since 2026-12-20) is the one that matters: the URDF
+     * limits are only a wide container, and a disk overlapping a wall would otherwise
+     * put samples outside the room. Rejection costs nothing while the disk lies inside
+     * the room, which is the ordinary case.
      */
     std::vector<double> sampleLocalUniform() {
         std::vector<double> q = ctx_->sampler_->sampleUniform();
@@ -556,11 +559,12 @@ public:
             q[0] = locality_.center.x() + radius * std::cos(angle);
             q[1] = locality_.center.y() + radius * std::sin(angle);
 
-            if (jmg->satisfiesPositionBounds(q.data())) return q;
+            if (jmg->satisfiesPositionBounds(q.data()) && ctx_->sampler_->baseInWorkspace(q)) return q;
         }
 
         ROS_ERROR_THROTTLE(5.0, "Coverage query: the %.2f m disk around (%.2f, %.2f) barely fits "
-                                "the base joint limits; sampling fell back to its centre.",
+                                "the workspace bounds / base joint limits; sampling fell back "
+                                "to its centre.",
                            locality_.delta, locality_.center.x(), locality_.center.y());
         q[0] = locality_.center.x();
         q[1] = locality_.center.y();

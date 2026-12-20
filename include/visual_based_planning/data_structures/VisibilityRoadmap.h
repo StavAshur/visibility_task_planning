@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <stdexcept>
 #include <iostream>
 #include <fstream>
 #include <unordered_set>
@@ -77,6 +78,11 @@ public:
         if (!vis_oracle_ || !sampler_) {
             ROS_ERROR("[VisibilityRoadmap] Error: Oracle or Sampler not set.");
             return;
+        }
+        // Workspace samples are drawn inside the bounds; refuse to build without them.
+        if (!workspace_bounds_.isProper()) {
+            throw std::runtime_error("[VisibilityRoadmap] build(): workspace bounds are "
+                                     "not set (planner/workspace_bounds)");
         }
         
         // 1. Sample Points
@@ -365,7 +371,7 @@ private:
     std::vector<int> point_to_cluster_map_;
 
 
-    BoundingBox workspace_bounds_; 
+    BoundingBox workspace_bounds_;   ///< Unset (NaN) until setWorkspaceBounds(); no default.
 
     // int vi_params_.num_samples = 1000;
     // double vi_params_.vi_threshold;

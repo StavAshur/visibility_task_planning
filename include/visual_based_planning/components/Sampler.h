@@ -4,6 +4,8 @@
 #include <random>
 #include <memory>
 #include <cmath>
+#include <stdexcept>
+#include <string>
 
 #include <ros/ros.h>
 #include <Eigen/Core>
@@ -42,10 +44,15 @@ private:
     std::shared_ptr<ValidityChecker> validity_checker_;
 
     double visibility_threshold_ = 0.8;
-    BoundingBox workspace_bounds_;
+    BoundingBox workspace_bounds_;   ///< Unset (NaN) until setWorkspaceBounds(); no default.
     std::vector<Box3D> obstacles_;
 
     std::string group_name_ = "tool0";
+
+    /// Index of kBaseXJoint (Types.h) / kBaseYJoint in a group_name_ vector, or -1 when the
+    /// group has no mobile base (e.g. "manipulator"). Set by setGroupName().
+    int base_x_index_ = -1;
+    int base_y_index_ = -1;
 
 public:
     Sampler(moveit::core::RobotModelConstPtr model) 
@@ -53,7 +60,8 @@ public:
     {
         robot_state_.reset(new moveit::core::RobotState(robot_model_));
         robot_state_->setToDefaultValues();
-        workspace_bounds_ = {-2.0, 2.0, -2.0, 2.0, -0.5, 3.5};
+        // No workspace-bounds default: see BoundingBox (Types.h). PlanningContext::
+        // setWorkspaceBounds() supplies them from planner_config.yaml.
     }
 
     void setVisualComponents(std::shared_ptr<VisualIK> ik, std::shared_ptr<VisibilityOracle> oracle) {
@@ -69,13 +77,52 @@ public:
         validity_checker_ = checker;
     }
 
+    /**
+     * @brief Sets the workspace bounds (from PlanningContext, which validated them).
+     * @throws std::runtime_error if the planning group's base joint limits cannot
+     *         hold the bounds' x/y (see checkBaseFitsJointLimits()).
+     */
     void setWorkspaceBounds(const BoundingBox& bounds) {
         workspace_bounds_ = bounds;
+        checkBaseFitsJointLimits();
     }
 
+    /**
+     * @brief Sets the planning group and finds its mobile-base x/y variables.
+     *
+     * A group with both kBaseXJoint and kBaseYJoint has a mobile base, whose x/y
+     * sampleUniform() draws from the workspace bounds; a group with neither is an
+     * arm-only group and is sampled from its joint limits alone. A group with only
+     * one of the two is a model this code does not understand, and is refused.
+     *
+     * @throws std::runtime_error if the group is not in the robot model, or has
+     *         exactly one of the two base joints, or (bounds already set) its base
+     *         joint limits cannot hold the bounds.
+     */
     void setGroupName(const std::string& group) {
-        group_name_ = group; 
+        const moveit::core::JointModelGroup* jmg = robot_model_->getJointModelGroup(group);
+        if (!jmg) {
+            throw std::runtime_error("Sampler: group '" + group + "' is not in the robot model");
+        }
+        group_name_ = group;
+
+        base_x_index_ = -1;
+        base_y_index_ = -1;
+        const std::vector<std::string>& names = jmg->getVariableNames();
+        for (size_t i = 0; i < names.size(); ++i) {
+            if (names[i] == kBaseXJoint) base_x_index_ = static_cast<int>(i);
+            if (names[i] == kBaseYJoint) base_y_index_ = static_cast<int>(i);
+        }
+        if ((base_x_index_ < 0) != (base_y_index_ < 0)) {
+            throw std::runtime_error("Sampler: group '" + group + "' has only one of " +
+                                     kBaseXJoint + " / " + kBaseYJoint +
+                                     "; a planar base needs both");
+        }
+        checkBaseFitsJointLimits();
     }
+
+    /// True when the planning group has a mobile base (both base x/y variables).
+    bool hasMobileBase() const { return base_x_index_ >= 0; }
 
     void addObstacle(double min_x, double min_y, double min_z, double max_x, double max_y, double max_z) {
         Box3D b(Point3D(min_x, min_y, min_z), Point3D(max_x, max_y, max_z));
@@ -83,11 +130,46 @@ public:
     }
 
 
+    /**
+     * @brief A uniform random configuration of the planning group.
+     *
+     * Every variable is drawn from its URDF joint limits EXCEPT the mobile base's
+     * x/y, which are drawn uniformly from the workspace bounds' x/y. The URDF limits
+     * of base_x_joint/base_y_joint ([-10, 10] since 2026-12-20) are only a container
+     * for the bounds; the room the base may occupy is the one planner_config.yaml
+     * defines, so moving to a different room needs only the YAML. Arm-only groups
+     * are unaffected.
+     *
+     * @throws std::runtime_error if the group has a base and the bounds are unset.
+     */
     std::vector<double> sampleUniform() {
         robot_state_->setToRandomPositions();
         std::vector<double> values;
         robot_state_->copyJointGroupPositions(group_name_, values); 
+
+        if (hasMobileBase()) {
+            requireWorkspaceBounds("Sampler::sampleUniform (mobile base x/y)");
+            std::uniform_real_distribution<double> dist_x(workspace_bounds_.x_min, workspace_bounds_.x_max);
+            std::uniform_real_distribution<double> dist_y(workspace_bounds_.y_min, workspace_bounds_.y_max);
+            values[base_x_index_] = dist_x(rng_);
+            values[base_y_index_] = dist_y(rng_);
+        }
         return values;
+    }
+
+    /**
+     * @brief True when a configuration's base x/y lie inside the workspace bounds'
+     *        x/y (always true for an arm-only group). The acceptance test that
+     *        matches sampleUniform()'s base draw, for samplers that place the base
+     *        themselves (VisibilityPlannerBase::sampleLocalUniform).
+     */
+    bool baseInWorkspace(const std::vector<double>& q) const {
+        if (!hasMobileBase()) return true;
+        requireWorkspaceBounds("Sampler::baseInWorkspace");
+        const double x = q[base_x_index_];
+        const double y = q[base_y_index_];
+        return x >= workspace_bounds_.x_min && x <= workspace_bounds_.x_max &&
+               y >= workspace_bounds_.y_min && y <= workspace_bounds_.y_max;
     }
 
 
@@ -121,6 +203,7 @@ public:
      * @return true if succeeded
      */
     bool sampleValidPoints(int num_points, std::vector<Eigen::Vector3d>& out_points, int face_samples = -1) {
+        requireWorkspaceBounds("Sampler::sampleValidPoints");
         int valid_count = 0;
         out_points.reserve(num_points);
 
@@ -342,6 +425,45 @@ public:
 
 
     // --- Helpers ---
+
+    /**
+     * @brief Throws unless the workspace bounds have been set.
+     * @param where The caller, for the message.
+     */
+    void requireWorkspaceBounds(const char* where) const {
+        if (!workspace_bounds_.isSet()) {
+            throw std::runtime_error(std::string(where) + ": workspace bounds are not set "
+                                     "(planner/workspace_bounds in planner_config.yaml)");
+        }
+    }
+
+    /**
+     * @brief Refuses workspace x/y bounds the base's URDF joint limits cannot hold.
+     *
+     * sampleUniform() writes base x/y values from the bounds into configurations;
+     * outside the joint limits they would be configurations MoveIt considers
+     * invalid, and VisibilityPlannerBase::sampleLocalUniform() (which also checks
+     * the joint limits) would reject them. Runs once both the group and the bounds
+     * are known, from whichever setter comes second; a no-op before that and for
+     * arm-only groups. The fix is to widen the limits in mobile_ur.xacro.
+     *
+     * @throws std::runtime_error naming the joint and both ranges.
+     */
+    void checkBaseFitsJointLimits() const {
+        if (!hasMobileBase() || !workspace_bounds_.isSet()) return;
+        auto check = [this](const char* joint, double lo, double hi) {
+            const moveit::core::VariableBounds& b = robot_model_->getVariableBounds(joint);
+            if (b.position_bounded_ && (lo < b.min_position_ || hi > b.max_position_)) {
+                throw std::runtime_error(
+                    std::string("Workspace bounds [") + std::to_string(lo) + ", " +
+                    std::to_string(hi) + "] exceed " + joint + "'s URDF limits [" +
+                    std::to_string(b.min_position_) + ", " + std::to_string(b.max_position_) +
+                    "]; widen them in mobile_ur.xacro");
+            }
+        };
+        check(kBaseXJoint, workspace_bounds_.x_min, workspace_bounds_.x_max);
+        check(kBaseYJoint, workspace_bounds_.y_min, workspace_bounds_.y_max);
+    }
 
     Eigen::Matrix3d computeLookAtRotation(const Eigen::Vector3d& position, const Eigen::Vector3d& target) {
         Eigen::Vector3d z_axis = (target - position).normalized();

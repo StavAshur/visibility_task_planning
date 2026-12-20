@@ -70,7 +70,8 @@ public:
      * inherits the base position of its seed and can never leave the disk the seed was
      * drawn from. The alternative -- solving over the whole robot and rejecting
      * solutions that left the disk -- gives the solver no incentive to stay inside it,
-     * and its random restarts place the base anywhere in a ten-metre range.
+     * and its random restarts place the base anywhere within its URDF joint limits
+     * (a twenty-metre range since 2026-12-20, far wider than any room).
      *
      * The joints outside the IK group keep whatever values the seed gave them, so
      * inputs and outputs are unaffected: still full state-group vectors.
@@ -397,6 +398,13 @@ private:
      * Solves over the IK group but seeds from, validates against, and returns the
      * state group, so restricting the solver never changes the shape of a
      * configuration vector.
+     *
+     * When the IK group can move the mobile base, a candidate whose base x/y left
+     * the workspace bounds is rejected like a colliding one (since 2026-12-20).
+     * The seed's base is always inside them, but the solver's random restarts
+     * range over the base's URDF limits ([-10, 10]), far wider than the room.
+     * When the IK group cannot move the base (arm-only / fixed-base IK) the base
+     * is the seed's and is not IK's to judge, so the check is skipped.
      */
     bool checkIK(const Eigen::Isometry3d& target_pose, std::vector<double>& solution_out) {
         const moveit::core::JointModelGroup* state_jmg = robot_model_->getJointModelGroup(group_name_);
@@ -406,15 +414,17 @@ private:
         if (!ik_jmg)    throw std::runtime_error("VisualIK: no joint model group named '" + getIKGroupName() + "' to solve IK over.");
 
         double timeout = 0.1;
+        const bool ik_moves_base = ik_jmg->hasJointModel(kBaseXJoint);
 
         // The candidate carries values for the IK group only, so it is applied to the
         // state first and the full state-group configuration read back out: the joints
         // the solver may not move keep their seed values, and the collision check sees
         // the whole robot either way.
         moveit::core::GroupStateValidityCallbackFn callback =
-            [this, state_jmg](moveit::core::RobotState* state, const moveit::core::JointModelGroup* group, const double* values) {
+            [this, state_jmg, ik_moves_base](moveit::core::RobotState* state, const moveit::core::JointModelGroup* group, const double* values) {
                 state->setJointGroupPositions(group, values);
                 state->update();
+                if (ik_moves_base && !this->validity_checker_->isBaseInWorkspace(*state)) return false;
                 std::vector<double> q;
                 state->copyJointGroupPositions(state_jmg, q);
                 return this->validity_checker_->isValid(q);

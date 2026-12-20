@@ -1,6 +1,27 @@
 PROJECT MAP
 ===========
-Last updated: 2026-12-16 (REAL-ROBOT SINGLE-TARGET TASK: new orchestrator
+Last updated: 2026-12-20 (REAL LAB ROOM + ONE DEFINITION OF THE WORKSPACE:
+              scene_builder/config/nv_lab.yaml built from
+              figs/env_sketch.jpeg (see the NOTE next to the pillar_grid
+              note); planner_config.yaml workspace_bounds set to its
+              interior. planner/workspace_bounds is now the ONLY definition:
+              the node requires the six keys (requireDoubleParam), every
+              literal default is gone (PlanningContext, Sampler,
+              VisibilityIntegrity), BoundingBox starts NaN with isSet()/
+              isProper(), and the users throw when unset. The mobile base's
+              x/y are SAMPLED FROM THE WORKSPACE BOUNDS (Sampler::sampleUniform,
+              by joint name base_x_joint/base_y_joint); mobile_ur.xacro's base
+              limits widened to [-10, 10] as a mere container (the Sampler
+              refuses bounds they cannot hold); sampleLocalUniform also
+              rejects disk samples outside the bounds, and VisualIK::checkIK
+              rejects IK candidates that moved the base outside them (only
+              when the IK group can move the base; ValidityChecker::
+              isBaseInWorkspace; joint names kBaseXJoint/kBaseYJoint now in
+              Types.h). VisPRM's hardcoded
+              double-room start filter removed (it overwrote the isValid
+              result, so random starts were never collision-checked).
+              Syntax-checked only, not built or run.)
+Previous update: 2026-12-16 (REAL-ROBOT SINGLE-TARGET TASK: new orchestrator
               src/husky_vistamp_node.cpp + launch/husky_vistamp.launch +
               config/husky_vistamp.yaml. Sequence: tuck the real arm ->
               whole-body VisRRT query on the simulated mobile UR5 (only its
@@ -373,7 +394,9 @@ config/planner_config.yaml
     use_visibility_roadmap; time_cap (s); group_name ("whole_robot");
     ee_link_name (currently "light_beam" -- note the commented-out history:
     ur_arm_tool0 / tool0 / flashlight); resolution; visibility_threshold;
-    workspace_bounds; visibility_tool_params (beam_length 3.0, beam_angle 0.26 rad
+    workspace_bounds (SINCE 2026-12-20 the nv_lab room interior: x [0, 6.21],
+    y [0, 4.02], z [0, 2.0]; was x, y [-5, 5], z [0, 2.5] for the centred
+    VisTSP environments -- switch back for those); visibility_tool_params (beam_length 3.0, beam_angle 0.26 rad
     ~ 15 deg half-angle); enable_shortcutting; rrt.{goal_bias, max_extension,
     max_iterations}; prm.{num_neighbors, num_samples, max_goals,
     edge_validation_method (0=LINEAR, 1=BINARY_SEARCH), max_size,
@@ -718,6 +741,29 @@ NOTE - THE SCENE LIVES OUTSIDE THIS REPO: scene_builder/config/pillar_grid.yaml
   move the environments in here. The environments are therefore backed up
   nowhere: a lost disk loses them, and that is a decision, not an oversight.
 
+NOTE - THE REAL LAB ROOM: scene_builder/config/nv_lab.yaml (NEW 2026-12-20)
+  The room for the real Husky + UR5 experiment (husky_vistamp.launch
+  scene_config:=.../nv_lab.yaml), built from figs/env_sketch.jpeg. Frame: origin
+  at the INNER top-left corner of the sketch, +x DOWN the sketch (6.21 m deep),
+  +y RIGHT (4.02 m wide), so the room is x in [0, 6.21], y in [0, 4.02]. 2.0 m
+  walls outside the interior, floor top at z=-0.05. Five tables, 5 cm tops:
+  upper-left (z=0.76 top + full z=0.20 shelf, corner legs), two bottom-left
+  (z=0.76, corner legs 6 cm in x by 11 cm in y), right column (z=0.76 then z=0.71,
+  7 cm full-width face legs at both ends, flush with the right wall). The circular
+  obstacle on the upper-left table is deliberately omitted. The file header
+  documents how every sketch measurement maps to a coordinate.
+  Caveats: (1) the origin is a wall corner, so a simulated run whose robot starts
+  at the origin starts in collision; husky_vistamp_node is unaffected (it starts
+  the planner from the measured real base pose). (2) planner_config.yaml's
+  workspace_bounds were set to this room's interior the same day (see the
+  config/planner_config.yaml entry). (3) The mobile UR5's base_x/base_y joint
+  limits in mobile_ur_description/urdf/mobile_ur.xacro were [-5, 5] (an
+  uncommitted working-tree change; the committed value was already [-10, 10]),
+  so the base could not reach x > 5.0. FIXED the same day: limits back to
+  [-10, 10] and the base is sampled from workspace_bounds (Sampler.h).
+  Switching back to a centred environment now means switching workspace_bounds
+  back too, since they decide where the base goes.
+
 launch/vistsp_single_run.launch  (NEW 2026-09-17)
   Role: One run, planned, drawn and executed - the whole stack in one command.
   Significance: the demo path. Same pieces as vistsp_experiments_full.launch, with
@@ -788,6 +834,9 @@ common/Types.h
   Role: Shared POD types and every default parameter value.
   Significance: The authoritative list of tunables; read it alongside
     planner_config.yaml, since YAML omissions fall back to these defaults.
+    EXCEPTION: BoundingBox has NO default box -- since 2026-12-20 its members
+    start NaN ("unset"), with isSet() and isProper() (set and min < max), so the
+    workspace bounds can only come from planner/workspace_bounds.
   Contents: struct Ball {center, radius} (the target minimum-enclosing sphere,
     P_S in the paper); enum EdgeCheckMode {LINEAR, BINARY_SEARCH};
     struct BoundingBox (AABB, min/max per axis -- used everywhere for workspace
@@ -884,8 +933,10 @@ planners/PlanningContext.h  (~337 lines)
   Gotchas: members are PUBLIC (planners reach them as ctx_->sampler_-> etc.) --
     a deliberate but wide surface, worth tightening to accessors later.
     group_name_ defaults to "whole_robot" (9 DOF: 2 planar base + arm) with
-    "manipulator" commented out; workspace_bounds_ is hardcoded in the
-    constructor before config overrides it.
+    "manipulator" commented out. workspace_bounds_ has NO default (since
+    2026-12-20): unset until setWorkspaceBounds(), which throws on an
+    improper box and is the only path by which Sampler, ValidityChecker,
+    VisibilityIntegrity and VisibilityRoadmap get bounds.
 
 planners/VisibilityPlannerBase.h  (~700 lines)
   Role: Common base for the visibility planners: the state of ONE run, plus the
@@ -1039,8 +1090,9 @@ planners/VisPRMPlanner.h  (~390 lines)
     intended long-run design is a second, ad-hoc arm-only roadmap per fixed-base
     query, kept apart from the persistent one and its initial-roadmap files
     (likely needed for the local arm phase of clustered VisTSP).
-  Contents: plan() uses the configured start, or samples a random valid one while
-    rejecting the double-room interior box (0<x<2.25, |y|<2.25), then delegates
+  Contents: plan() uses the configured start, or samples a random
+    collision-free one (the hardcoded double-room filter that used to overwrite
+    the validity result was removed 2026-12-20), then delegates
     to planFrom(). planFrom() builds/extends a roadmap that PERSISTS ACROSS
     service calls (the graph is not reset between queries -- this is what makes
     PRM's amortized cost low in the paper's results), scans existing nodes for
@@ -1326,7 +1378,15 @@ components/ValidityChecker.h
 
 components/Sampler.h
   Role: All sampling -- both C-space and workspace.
-  Contents: sampleUniform() (MoveIt setToRandomPositions on the group);
+  Contents: sampleUniform() (MoveIt setToRandomPositions on the group, EXCEPT
+    that since 2026-12-20 the mobile base's x/y -- found by name, kBaseXJoint/
+    kBaseYJoint = base_x_joint/base_y_joint, in setGroupName(), which now throws
+    for a group missing from the model or holding only one of the two -- are
+    drawn from the workspace bounds' x/y, so the YAML, not the URDF, decides where
+    the base may go); baseInWorkspace(q) (the matching acceptance test, used by
+    VisibilityPlannerBase::sampleLocalUniform); checkBaseFitsJointLimits()
+    (throws when the bounds exceed the base's URDF limits); requireWorkspaceBounds()
+    (throws when unset; called by sampleUniform/sampleValidPoints);
     sampleValidPoints() (uniform workspace points, plus optional "face sampling"
     that seeds points just outside each obstacle face by 5 mm -- used by the
     visibility roadmap); sampleInBox() (collision-free points in an AABB, the

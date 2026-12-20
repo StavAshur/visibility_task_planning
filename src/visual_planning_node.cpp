@@ -147,14 +147,19 @@ public:
         pnh_.param<double>("planner/resolution", resolution, 0.05);
         ctx_->setResolution(resolution);
 
+        // The workspace bounds' ONE definition is planner/workspace_bounds in
+        // planner_config.yaml. They are required, with no fallback: a default here
+        // would be a second definition, and a run in the wrong box (the visibility
+        // structures built over it, and since 2026-12-20 the base sampled in its
+        // x/y) gives wrong results without any error.
         visual_planner::BoundingBox bounds;
-        pnh_.param("planner/workspace_bounds/x_min", bounds.x_min, -2.0);
-        pnh_.param("planner/workspace_bounds/x_max", bounds.x_max, 2.0);
-        pnh_.param("planner/workspace_bounds/y_min", bounds.y_min, -2.0);
-        pnh_.param("planner/workspace_bounds/y_max", bounds.y_max, 2.0);
-        pnh_.param("planner/workspace_bounds/z_min", bounds.z_min, -0.5);
-        pnh_.param("planner/workspace_bounds/z_max", bounds.z_max, 3.5);
-        ctx_->setWorkspaceBounds(bounds);
+        bounds.x_min = requireDoubleParam("planner/workspace_bounds/x_min");
+        bounds.x_max = requireDoubleParam("planner/workspace_bounds/x_max");
+        bounds.y_min = requireDoubleParam("planner/workspace_bounds/y_min");
+        bounds.y_max = requireDoubleParam("planner/workspace_bounds/y_max");
+        bounds.z_min = requireDoubleParam("planner/workspace_bounds/z_min");
+        bounds.z_max = requireDoubleParam("planner/workspace_bounds/z_max");
+        ctx_->setWorkspaceBounds(bounds);   // throws on min >= max
 
         double visibility_threshold;
         pnh_.param<double>("planner/visibility_threshold", visibility_threshold, 0.75);
@@ -308,6 +313,28 @@ public:
         ctx_->setVITreeFiles(vi_save_file, vi_load_file);
 
         loadTourConfig();
+    }
+
+    /**
+     * @brief Reads a private parameter that MUST be set, as a number.
+     *
+     * For values with exactly one definition in the YAML (currently the
+     * workspace bounds), where any default in code would be a silent second
+     * definition. An integer value (e.g. `x_min: 0`) is accepted as a double.
+     *
+     * @param key Private parameter name, e.g. "planner/workspace_bounds/x_min".
+     * @return The value.
+     * @throws std::runtime_error if the parameter is missing or not a number.
+     */
+    double requireDoubleParam(const std::string& key) {
+        double value;
+        if (!pnh_.getParam(key, value)) {
+            ROS_FATAL("%s is required (planner_config.yaml) and is missing or not a "
+                      "number. It has no default in code; refusing to start.",
+                      pnh_.resolveName(key).c_str());
+            throw std::runtime_error("required parameter missing: " + key);
+        }
+        return value;
     }
 
     /**

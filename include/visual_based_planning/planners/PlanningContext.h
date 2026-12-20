@@ -173,21 +173,19 @@ public:
             return robot_state_->getGlobalLinkTransform(ee_link_name_);
         });
 
-        workspace_bounds_ = {-5.0, 5.0, -5.0, 5.0, 0.0, 2.5};
-        sampler_->setWorkspaceBounds(workspace_bounds_);
-        validity_checker_->setWorkspaceBounds(workspace_bounds_);
-
+        // 7. Workspace bounds: deliberately NOT set here. Their one definition is
+        // planner/workspace_bounds in planner_config.yaml, applied by the node through
+        // setWorkspaceBounds(); until then workspace_bounds_ and every component's copy
+        // stay unset (NaN) and any use of them throws instead of using a made-up box.
 
         // 8. Initialize visibility integrity tool
         vis_integrity_ = std::make_shared<VisibilityIntegrity>();
         vis_integrity_->setSampler(sampler_);
         vis_integrity_->setVisibilityOracle(vis_oracle_);
-        vis_integrity_->setWorkspaceBounds(workspace_bounds_);
 
         vis_roadmap_ = std::make_shared<VisibilityRoadmap>();
         vis_roadmap_->setSampler(sampler_);
         vis_roadmap_->setVisibilityOracle(vis_oracle_);
-        vis_roadmap_->setWorkspaceBounds(workspace_bounds_); 
 
         // 9. Populate the Visibility Oracle with obstacles. The visibility structure is
         // deliberately NOT built here: its parameters (beam geometry, VI settings) are
@@ -282,7 +280,27 @@ public:
         }
 
     }
+    /**
+     * @brief Applies the workspace bounds to the context and to every component
+     *        that holds a copy (Sampler, ValidityChecker, VisibilityIntegrity,
+     *        VisibilityRoadmap) -- the only path by which they get bounds at all.
+     *
+     * The bounds are where the visibility structures are built and workspace points
+     * are sampled, and the box the mobile base's x/y are sampled in (Sampler::
+     * sampleUniform). They do not replace the base's URDF joint limits, which must
+     * contain them; the Sampler checks that once it knows the planning group.
+     *
+     * @throws std::invalid_argument if a value is unset or an extent is not
+     *         positive (min >= max), e.g. a mistyped YAML.
+     */
     void setWorkspaceBounds(const BoundingBox& bounds) {
+        if (!bounds.isProper()) {
+            ROS_FATAL("Workspace bounds [%g, %g] x [%g, %g] x [%g, %g] are unset or empty "
+                      "(every min must be below its max).",
+                      bounds.x_min, bounds.x_max, bounds.y_min, bounds.y_max,
+                      bounds.z_min, bounds.z_max);
+            throw std::invalid_argument("improper workspace bounds");
+        }
         workspace_bounds_ = bounds;
         sampler_->setWorkspaceBounds(bounds);
         validity_checker_->setWorkspaceBounds(bounds);

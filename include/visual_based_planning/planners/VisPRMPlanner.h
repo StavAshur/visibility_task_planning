@@ -67,9 +67,11 @@ public:
 
             while (!found_random_start) {
                 start_joint_values = ctx_->sampler_->sampleUniform();
+                // A collision-free uniform sample; the base is already inside the
+                // workspace bounds (Sampler::sampleUniform). A double-room-only
+                // filter used to OVERWRITE this result here, so the random start was
+                // never collision-checked; removed 2026-12-20.
                 found_random_start = ctx_->validity_checker_->isValid(start_joint_values);
-                // Specifically for the experiments in the double room env
-                found_random_start = !((start_joint_values[0] > 0) && (start_joint_values[0] < 2.25) && (start_joint_values[1] < 2.25) && (start_joint_values[1] > -2.25));
             } 
             return planFrom(start_joint_values);
         }

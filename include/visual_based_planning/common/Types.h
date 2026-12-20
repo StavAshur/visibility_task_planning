@@ -3,6 +3,7 @@
 #include <string>
 #include <vector>
 #include <cmath>
+#include <limits>
 
 #include <Eigen/Core>
 
@@ -59,10 +60,51 @@ namespace visual_planner {
         BINARY_SEARCH
     };
 
+    /**
+     * Names of the mobile base's planar joints in the planner's robot model
+     * (mobile_ur_description/urdf/mobile_ur.xacro). Both are prismatic joints whose
+     * value IS the base's world x / y (base_x_joint hangs off "world" with no
+     * offset), which is what lets the base be sampled from, and checked against,
+     * the workspace bounds' x/y (Sampler::sampleUniform, ValidityChecker::
+     * isBaseInWorkspace). One definition, shared by both.
+     */
+    constexpr const char* kBaseXJoint = "base_x_joint";
+    constexpr const char* kBaseYJoint = "base_y_joint";
+
+    /**
+     * @brief An axis-aligned box in the world frame (metres).
+     *
+     * Every member starts as NaN, meaning "not set". The workspace bounds have
+     * exactly ONE definition, planner/workspace_bounds in planner_config.yaml,
+     * so the components that hold a copy (Sampler, ValidityChecker,
+     * VisibilityIntegrity, VisibilityRoadmap, PlanningContext) carry no default
+     * of their own: until the node loads the YAML their copy is unset, and every
+     * place that reads the workspace bounds checks isSet() and refuses (throws)
+     * otherwise. A literal default here would let a component quietly plan in a
+     * box nobody configured, which is how the old {-2, 2, ...} defaults hid.
+     *
+     * Brace initialisation with six values still works (C++14 aggregates may
+     * have default member initialisers), and `BoundingBox b{};` is unset.
+     */
     struct BoundingBox {
-        double x_min, x_max;
-        double y_min, y_max;
-        double z_min, z_max;
+        double x_min = std::numeric_limits<double>::quiet_NaN();
+        double x_max = std::numeric_limits<double>::quiet_NaN();
+        double y_min = std::numeric_limits<double>::quiet_NaN();
+        double y_max = std::numeric_limits<double>::quiet_NaN();
+        double z_min = std::numeric_limits<double>::quiet_NaN();
+        double z_max = std::numeric_limits<double>::quiet_NaN();
+
+        /// True once all six values are numbers (none left at the NaN default).
+        bool isSet() const {
+            return !std::isnan(x_min) && !std::isnan(x_max) &&
+                   !std::isnan(y_min) && !std::isnan(y_max) &&
+                   !std::isnan(z_min) && !std::isnan(z_max);
+        }
+
+        /// True when set and every extent is positive (min < max on each axis).
+        bool isProper() const {
+            return isSet() && x_min < x_max && y_min < y_max && z_min < z_max;
+        }
     };
 
     struct RRTParams {
